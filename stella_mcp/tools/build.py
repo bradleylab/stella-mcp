@@ -506,8 +506,13 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             **extras,
         }
         counts_text = ", ".join(f"{count} {kind}" for kind, count in added.items() if count)
+        message = f"{action} model_id={model_id}: added {counts_text or 'nothing'}"
+        validation = extras.get("validation")
+        if validation and not validation["passed"]:
+            first = next(i for i in validation["issues"] if i["severity"] == "error")
+            message += f". Validation failed: {first['message']}"
         return success_result(
-            f"{action} model_id={model_id}: added {counts_text or 'nothing'}",
+            message,
             payload,
         )
 

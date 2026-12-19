@@ -1,5 +1,7 @@
 """Tests for shared equation parsing logic."""
 
+import pytest
+
 from stella_mcp.equation_parser import (
     extract_quoted_references,
     extract_variable_references,
@@ -119,3 +121,61 @@ def test_sync_connectors_from_equations_adds_missing_and_preserves_existing():
     assert endpoints == {("S", "loss"), ("k", "loss"), ("modifier", "loss")}
     assert existing.uid == 1
     assert summary == {"added": 2, "existing": 1}
+
+
+def test_rename_matches_whole_references_and_preserves_labels():
+    model = StellaModel()
+    model.add_aux("rate", "2")
+    model.add_aux("growth rate", "0.1")
+    model.add_stock("X", '"growth rate"')
+    model.add_flow("input", '"growth rate" + growth_rate + rate', to_stock="X")
+    model.add_aux("label", 'LOOKUP("rate description", rate)')
+    model.rename_variable("rate", "k")
+    assert model.flows["input"].equation == '"growth rate" + growth_rate + k'
+    assert model.auxs["label"].equation == 'LOOKUP("rate description", k)'
+    model.rename_variable("growth_rate", "base value")
+    assert model.stocks["X"].initial_value == '"base value"'
+    assert model.flows["input"].equation == '"base value" + base_value + k'
+    with pytest.raises(ValueError, match="referenced"):
+        model.delete_variable("base value")
+
+
+def test_declared_names_win_over_legacy_tokens_but_not_function_calls():
+    model = StellaModel()
+    model.add_aux("e", "1")
+    model.add_aux("LOG", "0.1")
+    model.add_aux("q", "LOG(2) + e + 1e-5")
+    model.sync_connectors_from_equations()
+    assert [(c.from_var, c.to_var) for c in model.connectors] == [("e", "q")]
+    assert not any(i.category == "unused_variable" and i.variable == "e" for i in validate_model(model))
+    with pytest.raises(ValueError, match="referenced"):
+        model.delete_variable("e")
+    model.rename_variable("LOG", "k")
+    assert model.auxs["q"].equation == "LOG(2) + e + 1e-5"
+    model.rename_variable("e", "factor")
+    assert model.auxs["q"].equation == "LOG(2) + factor + 1e-5"
+
+
+def test_initializers_and_instantaneous_flow_loops_are_checked():
+    model = StellaModel()
+    model.add_stock("Tank", "Missing")
+    model.add_flow("input", "factor", to_stock="Tank")
+    model.add_aux("factor", "input + 1")
+    errors = [e for e in validate_model(model) if e.severity == "error"]
+    assert {e.category for e in errors} == {"undefined_variable", "circular_dependency"}
+    assert any(e.variable == "Tank" and "Missing" in e.message for e in errors)
+    model.update_stock("Tank", initial_value="0")
+    model.update_aux("factor", equation="Tank + 1")
+    assert not any(e.severity == "error" for e in validate_model(model))
+
+
+def test_previous_is_not_an_instantaneous_dependency():
+    model = StellaModel()
+    model.add_stock("Tank", "0")
+    model.add_flow("input", "factor", to_stock="Tank")
+    model.add_aux("factor", "PREVIOUS(MAX(input, 0), 0)")
+    assert not any(e.category == "circular_dependency" for e in validate_model(model))
+    with pytest.raises(ValueError, match="referenced"):
+        model.delete_variable("input")
+    model.update_aux("factor", equation="PREVIOUS(input, 0) + input")
+    assert any(e.category == "circular_dependency" for e in validate_model(model))

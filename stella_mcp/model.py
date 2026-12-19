@@ -1,11 +1,10 @@
 """Stella model state, lifecycle operations, and compatibility metadata."""
 
 import math
-import re
 import uuid
 
 from stella_mcp import layout_pipeline, model_layout, xmile_export
-from stella_mcp.equation_parser import extract_variable_references
+from stella_mcp.equation_parser import extract_variable_references, replace_identifier
 from stella_mcp.layout import BoundingBox
 from stella_mcp.model_types import (
     DEFAULT_VIEW_FONT_POINTS,
@@ -136,7 +135,7 @@ class StellaModel:
         Returns normalized variable names (spaces converted to underscores).
         Filters out Stella built-in functions and keywords.
         """
-        refs = extract_variable_references(equation)
+        refs = extract_variable_references(equation, is_declared=self._has_variable)
         return {self._normalize_name(token) for token in refs}
 
     @staticmethod
@@ -448,13 +447,6 @@ class StellaModel:
         if self._has_variable(norm_name):
             raise ValueError(f"Variable '{name}' already exists")
 
-    def _replace_equation_identifier(self, equation: str, old_name: str, new_name: str) -> str:
-        """Replace exact identifier tokens in equations."""
-        if not equation or old_name == new_name:
-            return equation
-        pattern = re.compile(rf"\b{re.escape(old_name)}\b")
-        return pattern.sub(new_name, equation)
-
     @staticmethod
     def _dedupe_preserve_order(items: list[str]) -> list[str]:
         """Deduplicate while preserving order."""
@@ -472,7 +464,7 @@ class StellaModel:
             if flow.to_stock == old_norm:
                 flow.to_stock = new_norm
 
-            flow.equation = self._replace_equation_identifier(flow.equation, old_norm, new_norm)
+            flow.equation = replace_identifier(flow.equation, old_norm, new_norm)
 
         for stock in self.stocks.values():
             stock.inflows = self._dedupe_preserve_order(
@@ -481,12 +473,12 @@ class StellaModel:
             stock.outflows = self._dedupe_preserve_order(
                 [new_norm if flow_name == old_norm else flow_name for flow_name in stock.outflows]
             )
-            stock.initial_value = self._replace_equation_identifier(
+            stock.initial_value = replace_identifier(
                 stock.initial_value, old_norm, new_norm
             )
 
         for aux in self.auxs.values():
-            aux.equation = self._replace_equation_identifier(aux.equation, old_norm, new_norm)
+            aux.equation = replace_identifier(aux.equation, old_norm, new_norm)
 
         for connector in self.connectors:
             if connector.from_var == old_norm:

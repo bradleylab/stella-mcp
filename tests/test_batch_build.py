@@ -69,6 +69,18 @@ def test_build_model_creates_full_model_in_one_call(monkeypatch):
     assert listed.structured_content["models"][0]["current"] is True
 
 
+def test_build_reports_validation_failure_in_text_and_data(monkeypatch):
+    _fresh_session(monkeypatch, 3012)
+    result = _call("build_model", {
+        "name": "Broken",
+        "stocks": [{"name": "Tank", "initial_value": "Missing"}],
+    })
+    assert not result.is_error  # the model remains available for repair
+    assert not result.structured_content["validation"]["passed"]
+    assert "Validation failed" in result.content[0].text
+    assert "Missing" in result.content[0].text
+
+
 def test_build_model_failure_is_atomic(monkeypatch):
     """An invalid item must leave the session without the model."""
     _fresh_session(monkeypatch, 3002)
