@@ -220,6 +220,8 @@ def model_to_xml(
     auto_layout: bool = True,
     resolve_layout_violations: bool = False,
     compat_mode: str = "permissive",
+    *,
+    include_views: bool = True,
 ) -> str:
     """Generate XMILE XML string for the model.
 
@@ -229,6 +231,7 @@ def model_to_xml(
             overlaps/crossings before export.
         compat_mode: "permissive" emits best-effort XML and records warnings;
             "strict" raises on compatibility issues.
+        include_views: Omit diagram computation and views for simulation if False.
     """
     mode = model._validate_compat_mode(compat_mode)
     export_warnings: list[str] = []
@@ -307,17 +310,17 @@ def model_to_xml(
 
     model.last_export_warnings = export_warnings
 
-    if auto_layout:
+    if include_views and auto_layout:
         model._auto_layout()
         if model.modules:
             model.auto_place_module_boxes(only_missing=True)
-    else:
+    elif include_views:
         # Even with fixed/manual positions, derive dependent visual metadata:
         # flow paths (when unlocked) and connector angles.
         model._recalculate_flow_points(only_missing=True)
         model._snap_auto_geometry()
         model._calculate_connector_angles()
-    if resolve_layout_violations:
+    if include_views and resolve_layout_violations:
         model._resolve_layout_violations()
 
     model._export_ns_prefix_by_uri = model._build_export_ns_prefixes()
@@ -473,7 +476,20 @@ def model_to_xml(
 
     lines.append("\t\t</variables>")
 
-    # Views
+    if include_views:
+        _append_views(model, lines)
+    for fragment in model.model_extra_children_xml:
+        model._append_xml_fragment(lines, fragment, "\t\t")
+    lines.append("\t</model>")
+    for fragment in model.additional_model_xml:
+        model._append_xml_fragment(lines, fragment, "\t")
+    lines.append("</xmile>")
+
+    return "\n".join(lines)
+
+
+def _append_views(model, lines: list[str]) -> None:
+    """Serialize the diagram for a normal, user-visible XMILE export."""
     lines.append("\t\t<views>")
     if model.views_style_xml:
         model._append_xml_fragment(lines, model.views_style_xml, "\t\t\t")
@@ -660,11 +676,3 @@ def model_to_xml(
     for fragment in model.views_extra_children_xml:
         model._append_xml_fragment(lines, fragment, "\t\t\t")
     lines.append("\t\t</views>")
-    for fragment in model.model_extra_children_xml:
-        model._append_xml_fragment(lines, fragment, "\t\t")
-    lines.append("\t</model>")
-    for fragment in model.additional_model_xml:
-        model._append_xml_fragment(lines, fragment, "\t")
-    lines.append("</xmile>")
-
-    return "\n".join(lines)

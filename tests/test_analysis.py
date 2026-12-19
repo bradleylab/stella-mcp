@@ -218,6 +218,18 @@ def test_duplicate_scenario_names_raise():
         )
 
 
+def test_ambiguous_comparison_csv_does_not_overwrite_file(tmp_path):
+    target = tmp_path / "cmp.csv"
+    target.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate CSV column.*baseline"):
+        compare_scenarios(
+            _growth_model(),
+            scenarios=[{"name": "baseline", "overrides": {"rate": 0.2}}],
+            save_comparison_csv=str(target),
+        )
+    assert target.read_text(encoding="utf-8") == "keep"
+
+
 def test_empty_scenarios_raise():
     with pytest.raises(ValueError, match="at least one scenario"):
         compare_scenarios(_growth_model(), scenarios=[])

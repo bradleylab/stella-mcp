@@ -498,8 +498,10 @@ class StellaModel:
         kind = self._variable_kind(old_norm)
         if kind is None:
             raise ValueError(f"Variable '{old_name}' does not exist")
-        if not new_norm:
+        if not new_name.strip():
             raise ValueError("new_name cannot be empty")
+        if '"' in new_name:
+            raise ValueError("new_name cannot contain double quotes")
         if old_norm != new_norm and self._has_variable(new_norm):
             raise ValueError(f"Variable '{new_name}' already exists")
 

@@ -401,6 +401,8 @@ def _resolve_weights(
         display = model._display_name(key) if key is not None else None
         if display is None or display not in displays:
             raise ValueError(f"weights key '{name}' is not one of the observation targets")
+        if display in by_display:
+            raise ValueError(f"duplicate weight for '{display}'; use only one spelling")
         numeric = _require_finite(value, f"weight '{name}'")
         if numeric <= 0:
             raise ValueError(f"weight '{name}' must be positive")

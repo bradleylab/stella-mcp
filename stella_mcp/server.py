@@ -48,7 +48,7 @@ from .session_store import (
     WorkspaceStore,
 )
 from .tool_handlers import register_tool_handlers
-from .tool_results import success_result
+from .tool_results import BatchItemError, success_result
 from .tool_schemas import build_tool_definitions
 from .xmile import GraphicalFunction, StellaModel
 
@@ -255,6 +255,18 @@ def _check_call_arguments(name: str, args: dict[str, Any]) -> None:
     for field, value in args.items():
         if properties.get(field, {}).get("type") == "boolean" and not isinstance(value, bool):
             raise ValueError(f"{field} must be a boolean")
+    if name in {"build_model", "add_variables"}:
+        for stage in ("stocks", "flows"):
+            items = args.get(stage, [])
+            if not isinstance(items, list):
+                raise ValueError(f"{stage} must be an array")
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    raise BatchItemError(stage, index, None, "expected an object")
+                if not isinstance(item.get("non_negative", True), bool):
+                    raise BatchItemError(
+                        stage, index, item.get("name"), "non_negative must be a boolean"
+                    )
     if "model_id" in args and (
         not isinstance(args["model_id"], str) or not args["model_id"].strip()
     ):

@@ -522,6 +522,7 @@ Notes and caveats:
   The stock trajectories still reach zero together at the next model time.
 - `overrides` accepts variable names in display (`"growth rate"`) or
   underscore (`growth_rate`) form and replaces the variable with a constant.
+  Use only one spelling per variable in a given override set.
   Overriding a stock holds it constant throughout the run. To change its
   starting value instead, use `update_stock` on a copy of the model.
 - If the time step does not divide the requested interval evenly, check the
@@ -560,7 +561,8 @@ variable: `final_abs`, `final_pct` (percent change of the final value), and
 - `baseline` is optional — pass an override set to measure deltas against, or
   omit it to compare against the unmodified model.
 - `save_comparison_csv` writes a wide table with one column per
-  `variable__scenario` (and `variable__baseline`).
+  `variable__scenario` (and `variable__baseline`). The name `baseline` is
+  reserved in CSV output. Duplicate column names fail before writing.
 - Each case starts from the original model, not the baseline or previous
   scenario. Include shared overrides in every case that needs them. The model
   is translated once and reset between cases.
@@ -634,7 +636,7 @@ metrics for each target, optimizer status/configuration, and warnings. Notes:
   times **outside** the window are rejected (no extrapolation). All targets
   share one strictly-increasing time grid; observations are loaded inline or
   from a `csv_path` (first column time, the rest targets). Supply each target
-  only once, even when its display name and underscore form differ.
+  and its weight only once, even when its display name and underscore form differ.
 - Optional per-target `weights` are residual multipliers: the optimizer uses
   `weight * (simulated - observed)`. Inverse measurement-standard-deviation
   values give normalized residuals. Because weighted errors may mix units,

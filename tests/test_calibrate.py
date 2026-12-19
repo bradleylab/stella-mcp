@@ -21,6 +21,7 @@ from stella_mcp.calibrate import (  # noqa: E402
     _load_observations,
     _make_residual_fn,
     _residual_vector,
+    _resolve_weights,
     _target_fit_metrics,
     calibrate,
 )
@@ -70,6 +71,13 @@ def test_inline_and_csv_observations_match(tmp_path):
     assert np.array_equal(inline["times"], from_csv["times"])
     assert [d for _, d, _ in inline["targets"]] == [d for _, d, _ in from_csv["targets"]]
     assert np.array_equal(inline["targets"][0][2], from_csv["targets"][0][2])
+
+
+def test_duplicate_weight_aliases_are_rejected():
+    model = StellaModel("Alias")
+    model.add_stock("Stored volume", "0")
+    with pytest.raises(ValueError, match="duplicate weight"):
+        _resolve_weights(model, {"Stored volume": 1, "Stored_volume": 2}, ["Stored volume"])
 
 
 @pytest.mark.parametrize("source", ["inline", "csv", "csv_duplicate_header"])

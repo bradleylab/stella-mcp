@@ -191,6 +191,26 @@ def test_simulate_include_selects_variables(monkeypatch):
     assert names == ["growth"]
 
 
+def test_rename_preserves_results_for_unicode_and_operator_names():
+    model = StellaModel("Rename")
+    model.sim_specs.start, model.sim_specs.stop, model.sim_specs.dt = 0, 1, 1
+    model.add_stock("Tank", "0")
+    model.add_aux("β", "7")
+    model.add_aux("a", "5")
+    model.add_aux("b", "3")
+    model.add_flow("supply", "β + 1", to_stock="Tank")
+    assert run_simulation(model)["series"][0]["summary"]["final"] == 8
+    model.rename_variable("β", "a-b")
+    assert run_simulation(model)["series"][0]["summary"]["final"] == 8
+
+
+def test_duplicate_override_aliases_are_rejected():
+    model = StellaModel("Alias")
+    model.add_stock("Stored volume", "0")
+    with pytest.raises(ValueError, match="duplicate override"):
+        run_simulation(model, overrides={"Stored volume": 1, "Stored_volume": 2})
+
+
 def test_stock_override_and_off_grid_endpoint_are_disclosed():
     model = StellaModel("Volume")
     model.sim_specs.start, model.sim_specs.stop, model.sim_specs.dt = 0, 1, 0.3
@@ -206,14 +226,25 @@ def test_stock_override_and_off_grid_endpoint_are_disclosed():
     assert run_simulation(model, overrides={"supply": 3})["warnings"] == []
 
 
-def test_only_simulation_skips_auto_layout(monkeypatch):
+def test_only_simulation_skips_diagram_generation(monkeypatch):
     model = StellaModel("Layout")
     model.add_stock("Volume", "10")
     layout_calls = []
-    monkeypatch.setattr(StellaModel, "_auto_layout", lambda self: layout_calls.append(self))
+    for method in ("_auto_layout", "_recalculate_flow_points", "_snap_auto_geometry",
+                   "_calculate_connector_angles"):
+        monkeypatch.setattr(
+            StellaModel, method, lambda self, **kwargs: layout_calls.append(self)
+        )
+    read_xmile = pysd.read_xmile
+
+    def translate(path):
+        assert "<views>" not in Path(path).read_text(encoding="utf-8")
+        return read_xmile(path)
+
+    monkeypatch.setattr(pysd, "read_xmile", translate)
     run_simulation(model)
     assert layout_calls == []
-    model.to_xml()
+    assert "<views>" in model.to_xml()
     assert layout_calls == [model]
 
 

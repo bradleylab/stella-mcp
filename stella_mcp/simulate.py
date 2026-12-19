@@ -2,8 +2,8 @@
 
 PySD is the established open-source XMILE runner; it is deliberately an
 optional extra (``stella-mcp[sim]``) so the core package keeps its single
-``mcp`` dependency. Everything here operates on a deep copy of the model
-because ``to_xml()`` mutates layout state.
+``mcp`` dependency. Internal exports omit diagram generation and use a
+copy to isolate export warnings and namespace state from the user's model.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .xmile import StellaModel
+from .xmile_export import model_to_xml
 from .xmile_features import ensure_supported_for_simulation
 
 DEFAULT_MAX_POINTS = 101
@@ -106,10 +107,13 @@ def resolve_overrides(
                 f"Override '{name}' matches no model variable. "
                 f"Valid names: {candidates}"
             )
+        display = model._display_name(key)
+        if display in resolved:
+            raise ValueError(f"duplicate override for '{display}'; use only one spelling")
         numeric = float(value)
         if not math.isfinite(numeric):
             raise ValueError(f"override '{name}' must be a finite number")
-        resolved[model._display_name(key)] = numeric
+        resolved[display] = numeric
     return resolved
 
 
@@ -208,8 +212,7 @@ def simulation_backend_metadata(model: StellaModel, results: Any = None) -> dict
 def _compile_runner(model: StellaModel):
     """Compile ``model`` into a PySD runner once, yielding the runner.
 
-    Export updates visual metadata even with auto-layout disabled, so work
-    on a copy. Keep the translated Python module alongside its XMILE until
+    Keep the translated Python module alongside its view-free XMILE until
     the last run: PySD retains overrides, and independent cases need
     ``runner.run(reload=True, ...)`` to restore the original equations.
     """
@@ -218,7 +221,7 @@ def _compile_runner(model: StellaModel):
     sim_model = copy.deepcopy(model)
     with tempfile.TemporaryDirectory(prefix="stella-mcp-") as directory:
         tmp_path = Path(directory) / "model.stmx"
-        tmp_path.write_text(sim_model.to_xml(auto_layout=False), encoding="utf-8")
+        tmp_path.write_text(model_to_xml(sim_model, include_views=False), encoding="utf-8")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             runner = pysd.read_xmile(str(tmp_path))

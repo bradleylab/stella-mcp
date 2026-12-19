@@ -128,7 +128,14 @@ def _write_comparison_csv(
 
     frames = [_suffixed(base_results, "baseline")]
     frames += [_suffixed(res, name) for name, res in scenario_results]
-    pd.concat(frames, axis=1).to_csv(path, index_label="time")
+    table = pd.concat(frames, axis=1)
+    if not table.columns.is_unique:
+        duplicate = table.columns[table.columns.duplicated()][0]
+        raise ValueError(
+            f"duplicate CSV column '{duplicate}'; check included variables and "
+            "scenario names ('baseline' is reserved in CSV output)"
+        )
+    table.to_csv(path, index_label="time")
 
 
 def compare_scenarios(

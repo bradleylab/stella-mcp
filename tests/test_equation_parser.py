@@ -169,6 +169,39 @@ def test_initializers_and_instantaneous_flow_loops_are_checked():
     assert not any(e.severity == "error" for e in validate_model(model))
 
 
+@pytest.mark.parametrize("name", ["β", "δ18O"])
+def test_unicode_renames_and_operators_preserve_references(name):
+    model = StellaModel()
+    model.add_aux(name, "7")
+    model.add_aux("a", "5")
+    model.add_aux("b", "3")
+    output = model.add_aux("output", f"{name} + 1")
+    assert model._extract_variable_refs(output.equation) == {name}
+    model.rename_variable(name, "a-b")
+    assert output.equation == '"a-b" + 1'
+    with pytest.raises(ValueError, match="referenced"):
+        model.delete_variable("a-b")
+    model.rename_variable("a-b", name)
+    assert model._extract_variable_refs(output.equation) == {name}
+    with pytest.raises(ValueError, match="new_name"):
+        model.rename_variable(name, 'bad"name')
+    assert name in model.auxs
+
+
+@pytest.mark.parametrize("function", ["DELAY", "DELAY1", "DELAY3", "SMTH1", "SMTH3",
+                                      "SMTHN", "DELAYN"])
+def test_implicit_initial_value_keeps_dependency(function):
+    model = StellaModel()
+    args = "MAX(y, 1), 2" + (", 3" if function.endswith("N") else "")
+    model.add_aux("x", f"{function}({args})")
+    model.add_aux("y", "x + 1")
+    assert any(e.category == "circular_dependency" for e in validate_model(model))
+    model.update_aux("x", equation=f"{function}({args}, 0)")
+    assert not any(e.category == "circular_dependency" for e in validate_model(model))
+    model.update_aux("x", equation=f"{function}({args}, y)")
+    assert any(e.category == "circular_dependency" for e in validate_model(model))
+
+
 def test_previous_is_not_an_instantaneous_dependency():
     model = StellaModel()
     model.add_stock("Tank", "0")

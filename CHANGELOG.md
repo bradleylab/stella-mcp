@@ -19,14 +19,16 @@ deltas and rankings. Independent calls to `simulate` did not share this state.
 
 - Scenarios now start from the original model. The baseline is used only
   for comparison. One-at-a-time sweeps reset parameters between curves.
-- Calibration rejects duplicate observation targets, including aliases, and
-  reports how to install missing simulation dependencies. Results flag stock
+- Duplicate aliases for overrides, calibration targets and weights no longer
+  silently conflict. Comparison CSVs reject duplicate column names.
+- Calibration reports how to install missing simulation dependencies. Results flag stock
   overrides that hold a stock constant and runs ending off the requested grid.
 - Inspecting another model no longer redirects later edits. Invalid Boolean
   flags fail before dispatch, failed module additions leave membership intact,
   and individual and batch edits preserve numeric equation precision.
-- Renaming respects quoted names. Dependency checks recognize declared names
-  such as `e`, undefined stock initializers and instantaneous flow cycles.
+- Renaming preserves quoted names, Unicode identifiers and names containing
+  operators. Dependency checks recognize declared names such as `e`, undefined
+  stock initializers, instantaneous flow cycles and implicit delay initializers.
   Batch tool summaries now show validation failures.
 - SVG previews now use an opaque white canvas, Stella-style double-line flow
   pipes, and distinct arrowheads for flows and information connectors.
@@ -35,7 +37,7 @@ deltas and rankings. Independent calls to `simulate` did not share this state.
 
 ### Changed
 
-- Internal simulation exports skip automatic diagram layout. Temporary
+- Internal simulation exports skip diagram generation. Temporary
   translated models are cleaned up after use, including on failure.
 - Clients now receive destructive-operation hints for model and template saves.
   As before, use a new path with `save_model` to preserve an existing file.

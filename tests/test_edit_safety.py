@@ -66,6 +66,25 @@ def test_destructive_flags_require_booleans_before_model_selection(call, flag):
     assert not call("delete_variable", model_id="a", name="Tank", force=True).is_error
 
 
+@pytest.mark.parametrize("tool", ["build_model", "add_variables"])
+@pytest.mark.parametrize("stage", ["stocks", "flows"])
+def test_invalid_batch_flags_do_not_select_or_edit_models(call, tool, stage):
+    args = {"name": "Replace"} if tool == "build_model" else {}
+    field = "initial_value" if stage == "stocks" else "equation"
+    args[stage] = [
+        {"name": "first", field: "0", "non_negative": False},
+        {"name": "second", field: "1", "non_negative": "false"},
+    ]
+    result = call(tool, model_id="new" if tool == "build_model" else "a", **args)
+    assert result.is_error
+    error = result.structured_content["error"]
+    assert error["code"] == "invalid_input" and "non_negative" in error["message"]
+    assert (error["stage"], error["index"], error["item_name"]) == (stage, 1, "second")
+    assert call("list_variables").structured_content["model_id"] == "b"
+    xml = call("get_model_xml", model_id="a").structured_content["xml"]
+    assert "Tank" in xml and "first" not in xml and "second" not in xml
+
+
 def test_direct_calls_also_reject_string_flags(monkeypatch, tmp_path):
     monkeypatch.setenv("STELLA_MCP_TEMPLATE_DIR", str(tmp_path))
     model = StellaModel()

@@ -65,10 +65,15 @@ STELLA_IDENTIFIER_RESERVED_TOKENS = _XMILE_SPEC_TOKENS | _STELLA_EXTENSION_TOKEN
 STELLA_RESERVED_TOKENS = STELLA_IDENTIFIER_RESERVED_TOKENS | _LEGACY_COMPAT_TOKENS
 
 _QUOTED_SPAN_PATTERN = re.compile(r'"([^"]*)"')
-_TOKEN = re.compile(r'"(?P<quoted>[^"]*)"|\b(?P<word>[A-Za-z_][A-Za-z0-9_]*)\b|[(),]')
+_BARE = re.compile(r"[^\W\d][\w'$]*")
+_TOKEN = re.compile(rf'"(?P<quoted>[^"]*)"|\b(?P<word>{_BARE.pattern})|[(),]')
 _CALL = re.compile(r"\s*\(")
-# The first argument supplies state from another time, not a same-step edge.
-_STATEFUL = {"PREVIOUS", "DELAY", "DELAY1", "DELAY3", "DELAYN", "SMTH1", "SMTH3", "SMTHN"}
+# Argument position (one-based) of the explicit initial value. Without it
+# the input is also needed at initialization, so a loop is still possible.
+_INITIAL_ARG = {
+    "PREVIOUS": 2, "DELAY": 3, "DELAY1": 3, "DELAY3": 3, "DELAYN": 4,
+    "SMTH1": 3, "SMTH3": 3, "SMTHN": 4,
+}
 
 
 class StellaReservedIdentifierError(ValueError):
@@ -140,16 +145,37 @@ def replace_identifier(equation: str, old_key: str, new_key: str) -> str:
     """Rename complete references, retaining display quotes and built-in calls."""
     if old_key == new_key:
         return equation
+    quoted = '"' + new_key.replace("_", " ") + '"'
+    bare = _BARE.fullmatch(new_key) and not is_stella_reserved_identifier(new_key)
 
     def replace(match: re.Match[str]) -> str:
         if match["quoted"] is not None:
             if match["quoted"].replace(" ", "_") == old_key:
-                return '"' + new_key.replace("_", " ") + '"'
+                return quoted
         elif match["word"] == old_key and not _is_function(match):
-            return new_key
+            return new_key if bare else quoted
         return match[0]
 
     return _TOKEN.sub(replace, equation)
+
+
+def _initialized_calls(equation: str) -> set[int]:
+    """Locate opening parentheses of delays with a separate initial value."""
+    starts = set()
+    stack: list[tuple[int, int | None, int]] = []
+    initial_arg = None
+    for match in _TOKEN.finditer(equation):
+        if match[0] == "(":
+            stack.append((match.start(), initial_arg, 1))
+        elif match[0] == "," and stack:
+            start, position, count = stack[-1]
+            stack[-1] = start, position, count + 1
+        elif match[0] == ")" and stack:
+            start, position, count = stack.pop()
+            if count == position:
+                starts.add(start)
+        initial_arg = _INITIAL_ARG.get(match[0].upper()) if _is_function(match) else None
+    return starts
 
 
 def extract_variable_references(
@@ -170,20 +196,17 @@ def extract_variable_references(
 
     refs: set[str] = set()
     delayed: list[bool] = []
-    stateful_call = False
+    initialized = _initialized_calls(equation) if instantaneous and "(" in equation else set()
     for match in _TOKEN.finditer(equation):
         if match[0] == "(":
-            delayed.append(stateful_call)
-            stateful_call = False
+            delayed.append(match.start() in initialized)
         elif match[0] == ")":
             if delayed:
                 delayed.pop()
         elif match[0] == ",":
             if delayed:
                 delayed[-1] = False
-        elif _is_function(match):
-            stateful_call = instantaneous and match[0].upper() in _STATEFUL
-        elif not any(delayed):
+        elif not _is_function(match) and not any(delayed):
             token = match["word"] or match["quoted"]
             if not token.strip():
                 continue
