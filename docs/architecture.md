@@ -118,7 +118,7 @@ Modern model resources encode both identifiers as
 `stella://workspaces/{workspace_id}/models/{model_id}` and resolve through the
 store without ambient request state. Modern resource listing returns immutable
 templates because list requests carry no workspace argument; legacy stdio also
-lists models from its compatibility workspace. Resource reads use a
+lists models from its compatibility workspace. Resource reads and inspection tools use a
 non-mutating model lookup, so reading a named resource cannot change the
 workspace's current-model pointer.
 

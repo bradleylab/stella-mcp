@@ -14,7 +14,7 @@ import stella_mcp
 from scripts.check_release_metadata import main, validate_release_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_DATE = "2026-08-09"
+RELEASE_DATE = "2026-12-19"
 
 
 def test_release_metadata_sources_agree():
@@ -40,7 +40,10 @@ def test_changelog_links_skip_unpublished_0_13_tag():
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
     assert (
-        "[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...HEAD"
+        "[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...HEAD"
+    ) in changelog
+    assert (
+        "[0.14.1]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...v0.14.1"
     ) in changelog
     assert (
         "[0.14.0]: https://github.com/bradleylab/stella-mcp/compare/v0.12.0...v0.14.0"
