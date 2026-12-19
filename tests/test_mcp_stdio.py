@@ -133,6 +133,21 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             )
             assert loaded.is_error is False
 
+            inspected = await client.call_tool(
+                "inspect_model", {"model_id": "stdio_growth", **workspace}
+            )
+            assert inspected.structured_content["model"]["model_id"] == "stdio_growth"
+            refused = await client.call_tool(
+                "delete_variable",
+                {"model_id": "stdio_growth", "name": "growth", "force": "false", **workspace},
+            )
+            assert refused.is_error
+            assert refused.structured_content["error"]["code"] == "invalid_input"
+            edited = await client.call_tool(
+                "add_aux", {"name": "test_rate", "equation": "0.1", **workspace}
+            )
+            assert edited.structured_content["model_id"] == "stdio_roundtrip"
+
             if mode == "legacy":
                 session_resources = await client.list_resources()
                 session_uris = {str(resource.uri) for resource in session_resources.resources}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
 from .session_store import SessionDeleteResult, SessionModelEntry
@@ -29,6 +30,7 @@ def register_tool_handlers(
     register: Callable[[str], Callable[[ToolHandler], ToolHandler]],
     *,
     get_model: Callable[[str | None], tuple[str, StellaModel]],
+    get_model_for_read: Callable[[str | None], tuple[str, StellaModel]] | None = None,
     set_current_model: Callable[[StellaModel, str | None], str],
     list_session_models: Callable[[], tuple[SessionModelEntry, ...]],
     delete_session_model: Callable[[str], SessionDeleteResult],
@@ -54,4 +56,4 @@ def register_tool_handlers(
     modules.register_handlers(register, context)
     io.register_handlers(register, context)
     simulation.register_handlers(register, context)
-    inspect.register_handlers(register, context)
+    inspect.register_handlers(register, replace(context, get_model=get_model_for_read or get_model))

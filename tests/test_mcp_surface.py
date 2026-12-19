@@ -69,7 +69,7 @@ _ANNOTATION_FIELDS = (
     "idempotent_hint",
     "open_world_hint",
 )
-_TOOL_CATALOG_SHA256_0_14 = "15554c62683ae70e7e5d7704a84438564b009879d007280c97f266a980f627cc"
+_TOOL_CATALOG_SHA256_0_14_1 = "2986ab3fda73da25f8ecfc76549e182e4dede10e56cb092c9a4f0993f9d61c16"
 
 
 def test_tool_catalog_matches_0_14_snapshot():
@@ -92,7 +92,7 @@ def test_tool_catalog_matches_0_14_snapshot():
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
     assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14
-    assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256_0_14
+    assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256_0_14_1
 
 
 def test_modern_catalog_requires_workspace_only_for_stateful_tools():
@@ -157,6 +157,7 @@ def test_read_only_tools_are_annotated_read_only():
 
 def test_destructive_and_idempotent_hints():
     tools = {t.name: t for t in build_tool_definitions()}
+    assert {"save_model", "save_as_template"} <= _DESTRUCTIVE_TOOLS
     for name in _DESTRUCTIVE_TOOLS:
         assert tools[name].annotations.destructive_hint is True
         assert tools[name].annotations.read_only_hint is False

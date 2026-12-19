@@ -295,21 +295,11 @@ def apply_batch_items(
             raise ValueError(f"field '{field}' must be a string")
         return value
 
-    def text_field(item: dict[str, Any], field: str) -> str:
-        # Inputs are not schema-enforced at the server, and numbers are common
-        # for constant equations. Anything else must fail before model mutation.
-        value = item[field]
-        if isinstance(value, str):
-            return value
-        if isinstance(value, (int, float)) and not isinstance(value, bool):
-            return f"{value:g}" if isinstance(value, float) else str(value)
-        raise ValueError(f"field '{field}' must be a string (or number)")
-
     for index, item in enumerate(arguments.get("stocks") or []):
         try:
             model.add_stock(
                 name=name_field(item),
-                initial_value=text_field(item, "initial_value"),
+                initial_value=item["initial_value"],
                 units=item.get("units", ""),
                 non_negative=item.get("non_negative", True),
                 x=item.get("x"),
@@ -323,7 +313,7 @@ def apply_batch_items(
         try:
             model.add_aux(
                 name=name_field(item),
-                equation=text_field(item, "equation"),
+                equation=item["equation"],
                 units=item.get("units", ""),
                 x=item.get("x"),
                 y=item.get("y"),
@@ -337,7 +327,7 @@ def apply_batch_items(
         try:
             model.add_flow(
                 name=name_field(item),
-                equation=text_field(item, "equation"),
+                equation=item["equation"],
                 units=item.get("units", ""),
                 from_stock=item.get("from_stock"),
                 to_stock=item.get("to_stock"),
