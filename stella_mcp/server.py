@@ -248,9 +248,9 @@ def _check_call_arguments(name: str, args: dict[str, Any]) -> None:
     Nested items retain their domain-specific diagnostics (stage, index, name).
     """
     schema = _TOOLS[name].input_schema
-    for field in schema.get("required", ()):
-        if field not in args:
-            raise ValueError(f"{name} requires field '{field}'")
+    missing = [field for field in schema.get("required", ()) if field not in args]
+    if missing:
+        raise ValueError(f"{name} missing required fields: {', '.join(missing)}")
     properties = schema.get("properties", {})
     for field, value in args.items():
         if properties.get(field, {}).get("type") == "boolean" and not isinstance(value, bool):

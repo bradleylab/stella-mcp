@@ -405,6 +405,16 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
     ]
 
 
+def _warning_text(messages: list[str]) -> str:
+    """Surface caveats to text-only clients without repeating every sweep point."""
+    if not messages:
+        return ""
+    unique = list(dict.fromkeys(messages))
+    remaining = len(unique) - 3
+    suffix = f" (+{remaining} more in structured results)" if remaining > 0 else ""
+    return "\nWarnings: " + " ".join(unique[:3]) + suffix
+
+
 def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
     """Register simulation-domain handlers."""
     get_model = context.get_model
@@ -423,10 +433,10 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             f"{series['name']}={series['summary']['final']}"
             for series in result["series"]
         )
-        warn_text = f" ({len(result['warnings'])} warnings)" if result["warnings"] else ""
         return success_result(
-            f"Simulated model_id={model_id} from {result['sim_specs']['start']} to "
-            f"{result['sim_specs']['stop']}{warn_text}. Final values: {finals}",
+            f"Simulated model_id={model_id}. Requested window: {result['sim_specs']['start']} to "
+            f"{result['sim_specs']['stop']}. Final values: {finals}"
+            + _warning_text(result["warnings"]),
             {"model_id": model_id, **result},
         )
 
@@ -453,7 +463,11 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         summary = "; ".join(lines) if lines else "none"
         return success_result(
             f"Compared {len(result['scenarios'])} scenario(s) for model_id={model_id} "
-            f"vs baseline. Final deltas: {summary}",
+            f"vs baseline. Final deltas: {summary}"
+            + _warning_text(result["baseline"]["warnings"] + [
+                f"{case['name']}: {warning}" for case in result["scenarios"]
+                for warning in case["warnings"]
+            ]),
             {"model_id": model_id, **result},
         )
 
@@ -487,7 +501,10 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         return success_result(
             f"Swept {len(result['parameters'])} parameter(s) over {result['total_runs']} "
             f"run(s) for {result['output']['variable']} ({result['output']['metric']}) on "
-            f"model_id={model_id}. Ranked by |elasticity|: {ranking}",
+            f"model_id={model_id}. Ranked by |elasticity|: {ranking}"
+            + _warning_text(result["warnings"] + [
+                warning for item in result["parameters"] for warning in item["warnings"]
+            ]),
             {"model_id": model_id, **result},
         )
 
@@ -522,10 +539,9 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         status = (
             "converged" if result["optimizer"]["converged"] else "did NOT converge"
         )
-        warn_text = f" ({len(result['warnings'])} warnings)" if result["warnings"] else ""
         return success_result(
             f"Calibrated {len(result['parameters'])} parameter(s) on model_id={model_id} "
             f"via {result['optimizer']['method']} ({status}, weighted RMSE="
-            f"{weighted_rmse:.4g}){warn_text}. Fitted: {fitted}",
+            f"{weighted_rmse:.4g}). Fitted: {fitted}" + _warning_text(result["warnings"]),
             {"model_id": model_id, **result},
         )

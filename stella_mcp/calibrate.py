@@ -3,8 +3,8 @@
 The inverse of ``run_simulation`` — given an observed time-series, find the
 constant parameter values whose simulation best reproduces it. Composed on the
 shared ``_compile_runner``: the optimizer compiles the model once and every
-objective evaluation is a single ``runner.run(params=...)`` (PySD is stateless
-across runs, verified in 0.9.0).
+objective evaluation overwrites the same complete set of fitted constants
+with a single ``runner.run(params=...)`` call.
 
 Dependency discipline: numpy, scipy, and pandas are imported *inside* functions,
 never at module load, so importing this module never requires the optional
@@ -25,10 +25,10 @@ from typing import Any
 
 from .simulate import (
     DEFAULT_MAX_POINTS,
+    SimulationDependencyError,
     _compile_runner,
     _resolve_key,
     constant_parameter_value,
-    method_warnings,
     resolve_overrides,
     simulation_backend_metadata,
     summarize_run,
@@ -102,14 +102,20 @@ def _read_obs_csv(path: str) -> tuple[list[Any], dict[str, list[Any]]]:
     columns keyed by name. pandas is imported locally (a pysd dependency)."""
     import pandas as pd
 
-    frame = pd.read_csv(path)
+    # Preserve headers verbatim: pandas would silently rename a repeated
+    # target "x.1". Validate the numeric strings just like inline observations.
+    frame = pd.read_csv(path, header=None, dtype=str, na_filter=False)
     if frame.shape[1] < 2:
         raise ValueError(
             "observations CSV needs a time column plus at least one target column"
         )
-    time_col = frame.columns[0]
-    times = list(frame[time_col])
-    targets = {str(col): list(frame[col]) for col in frame.columns[1:]}
+    times = frame.iloc[1:, 0].tolist()
+    targets = {}
+    for col in frame.columns[1:]:
+        name = frame.at[0, col]
+        if name in targets:
+            raise ValueError(f"duplicate observation target '{name}' in CSV")
+        targets[name] = frame.iloc[1:, col].tolist()
     return times, targets
 
 
@@ -148,11 +154,15 @@ def _load_observations(spec: Any, model: StellaModel) -> dict[str, Any]:
             raise ValueError("observations.time must be strictly increasing")
 
     targets: list[tuple[str, str, Any]] = []
+    seen: set[str] = set()
     for name, values in raw_targets.items():
         if not isinstance(values, list):
             raise ValueError(f"observations target '{name}' must be an array of numbers")
         key = _resolve_key_or_raise(model, name)
         display = model._display_name(key)
+        if key in seen:
+            raise ValueError(f"duplicate observation target '{name}' (aliases '{display}')")
+        seen.add(key)
         finite = [_require_finite(v, f"observations target '{name}'") for v in values]
         if len(finite) != len(times):
             raise ValueError(
@@ -568,9 +578,6 @@ def calibrate(
     """
     ensure_supported_for_simulation(model.xmile_feature_report)
 
-    import numpy as np
-    from scipy import optimize
-
     if method not in _METHODS:
         raise ValueError(f"method '{method}' must be one of {sorted(_METHODS)}")
     if objective != "sse":
@@ -582,10 +589,18 @@ def calibrate(
     popsize = _positive_int(popsize, "popsize")
     seed = _seed_int(seed)
 
-    obs = _load_observations(observations, model)
+    try:
+        import numpy as np
+        from scipy import optimize
+
+        obs = _load_observations(observations, model)
+    except ImportError as exc:
+        raise SimulationDependencyError(
+            "Calibration requires the optional simulation dependencies. "
+            "Install with: pip install 'stella-mcp[sim]'"
+        ) from exc
     specs = model.sim_specs
-    warnings_out = method_warnings(model)
-    warnings_out += _check_obs_window(obs["times"], specs.start, specs.stop, specs.dt)
+    warnings_out = _check_obs_window(obs["times"], specs.start, specs.stop, specs.dt)
     warnings_out += _multi_scale_warning(obs["targets"], weights)
 
     names, display_keys, x0_list, lower, upper = _setup_parameters(model, parameters, method)
@@ -698,8 +713,9 @@ def calibrate(
             "at_bound": at_bounds[i],
         })
 
+    backend = simulation_backend_metadata(model, fit_results)
     return {
-        "backend": simulation_backend_metadata(model),
+        "backend": backend,
         "objective": {
             "metric": "weighted_sse",
             "initial": sse_initial,
@@ -720,6 +736,6 @@ def calibrate(
         "n_observations": n_residuals,
         "time_units": specs.time_units,
         "fit_series": fit_series,
-        "warnings": warnings_out,
+        "warnings": backend["warnings"] + warnings_out,
         "csv_path": save_fit_csv,
     }

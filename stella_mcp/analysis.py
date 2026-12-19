@@ -2,8 +2,8 @@
 
 Both tools are compositions of ``simulate.run_simulation``'s building blocks:
 they reuse one compiled PySD runner (``_compile_runner``) across many
-``run(params=...)`` calls — PySD is stateless across runs, so a sweep needs
-only a single XMILE compile. Nothing here imports pysd or pandas at module
+``run(params=...)`` calls. PySD keeps parameter replacements across runs;
+reload the translation when changing cases. Nothing imports pysd or pandas at module
 load: the analyses inherit ``SimulationDependencyError`` from the shared
 runner, so importing this module never requires the optional ``sim`` extra.
 """
@@ -18,10 +18,10 @@ from .simulate import (
     DEFAULT_MAX_POINTS,
     _compile_runner,
     _resolve_key,
-    method_warnings,
     resolve_overrides,
     resolve_report_keys,
     simulation_backend_metadata,
+    stock_override_warnings,
     summarize_run,
 )
 from .xmile import StellaModel
@@ -166,25 +166,28 @@ def compare_scenarios(
 
     resolved_baseline, resolved_scenarios = _resolve_scenarios(model, scenarios, baseline)
     report_keys = resolve_report_keys(model, include)
-    base_warnings = method_warnings(model)
 
     with _compile_runner(model) as runner:
         base_results = runner.run(params=resolved_baseline or None)
+        backend = simulation_backend_metadata(model, base_results)
+        base_warnings = backend["warnings"] + stock_override_warnings(model, resolved_baseline)
         base_series, base_series_warnings = summarize_run(
             base_results, report_keys, model, max_points
         )
         scenario_results: list[tuple[str, Any]] = []
         scenario_payload: list[dict[str, Any]] = []
         for name, overrides in resolved_scenarios:
-            results = runner.run(params=overrides or None)
+            # The baseline is a reference, not a set of defaults for each case.
+            results = runner.run(params=overrides or None, reload=True)
             series, warnings = summarize_run(results, report_keys, model, max_points)
-            scenario_results.append((name, results))
+            if save_comparison_csv:
+                scenario_results.append((name, results))
             scenario_payload.append({
                 "name": name,
                 "overrides": overrides,
                 "series": series,
                 "delta_vs_baseline": _delta_vs_baseline(base_series, series),
-                "warnings": warnings,
+                "warnings": stock_override_warnings(model, overrides) + warnings,
             })
 
     if save_comparison_csv:
@@ -193,7 +196,7 @@ def compare_scenarios(
         )
 
     return {
-        "backend": simulation_backend_metadata(model),
+        "backend": backend,
         "sim_specs": {
             "start": model.sim_specs.start,
             "stop": model.sim_specs.stop,
@@ -458,11 +461,13 @@ def sensitivity_analysis(
         )
 
     report_keys = [output_key]
-    warnings = method_warnings(model)
     csv_rows: list[tuple[str, float, float | None]] = []
 
     with _compile_runner(model) as runner:
-        base_times, base_values = _output_series(runner.run(params=None), output_display)
+        base_results = runner.run(params=None)
+        backend = simulation_backend_metadata(model, base_results)
+        warnings = backend["warnings"].copy()
+        base_times, base_values = _output_series(base_results, output_display)
         baseline_metric = _reduce_metric(base_times, base_values, metric, threshold)
         if baseline_metric is None:
             warnings.append(
@@ -475,9 +480,13 @@ def sensitivity_analysis(
         param_payload: list[dict[str, Any]] = []
         for name, values in sweeps:
             points: list[dict[str, Any]] = []
-            param_warnings: list[str] = []
-            for value in values:
-                results = runner.run(params=resolve_overrides(model, {name: value}))
+            param_warnings = stock_override_warnings(model, [name])
+            for i, value in enumerate(values):
+                # Restore all equations between parameters. Within one sweep
+                # every run overwrites the same single parameter.
+                results = runner.run(
+                    params=resolve_overrides(model, {name: value}), reload=(i == 0)
+                )
                 times, series_values = _output_series(results, output_display)
                 if series_values is None:
                     param_warnings.append(
@@ -513,7 +522,7 @@ def sensitivity_analysis(
     if metric == "time_to_threshold":
         output_payload["threshold"] = threshold
     return {
-        "backend": simulation_backend_metadata(model),
+        "backend": backend,
         "output": output_payload,
         "baseline": {"overrides": {}, "metric_value": baseline_metric},
         "parameters": param_payload,
