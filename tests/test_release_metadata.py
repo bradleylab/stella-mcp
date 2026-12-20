@@ -14,7 +14,7 @@ import stella_mcp
 from scripts.check_release_metadata import main, validate_release_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_DATE = "2026-12-19"
+RELEASE_DATE = "2026-12-20"
 
 
 def test_release_metadata_sources_agree():
@@ -87,7 +87,7 @@ def test_distribution_dependency_contract():
     [mcp_requirement] = [
         requirement for requirement in requirements if requirement.name.lower() == "mcp"
     ]
-    assert mcp_requirement.specifier == Requirement("mcp>=2.0.0,<3").specifier
+    assert mcp_requirement.specifier == Requirement("mcp>=2.2.0,<3").specifier
 
 
 def test_server_import_does_not_load_simulation_dependencies():

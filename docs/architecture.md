@@ -7,9 +7,9 @@ live in focused modules.
 
 ## Dependency Boundaries
 
-The package has two unconditional runtime dependencies: `mcp>=2.0.0,<3` and
-`jsonschema>=4.20.0`. MCP 2.0.0 is the first stable SDK v2 release and supplies
-the dual-era server for MCP 2026-07-28 and supported legacy clients. JSON Schema
+The package has two unconditional runtime dependencies: `mcp>=2.2.0,<3` and
+`jsonschema>=4.20.0`. The minimum SDK version includes the 2.2.0 security
+fixes and supports both MCP 2026-07-28 and legacy stdio clients. JSON Schema
 validation is declared directly because Stella validates every successful
 structured tool result before returning it.
 

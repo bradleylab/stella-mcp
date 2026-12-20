@@ -51,6 +51,31 @@ def test_read_preserves_implicit_edit_target(call, tool):
     assert call("list_variables").structured_content["model_id"] == "a"
 
 
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("add_stock", {"model_id": None, "name": "Other", "initial_value": "5"}),
+        (
+            "update_stock",
+            {"model_id": "a", "name": "Tank", "initial_value": "5", "non_negative": None},
+        ),
+        ("add_variables", {"model_id": "a", "stocks": None}),
+        ("add_variables", {"model_id": "a", "flows": None}),
+    ],
+)
+def test_null_is_not_an_omitted_edit_argument(call, tool, args):
+    before = {
+        mid: call("get_model_xml", model_id=mid).structured_content["xml"] for mid in ("a", "b")
+    }
+    result = call(tool, **args)
+    assert result.is_error
+    assert result.structured_content["error"]["code"] == "invalid_input"
+    assert call("list_variables").structured_content["model_id"] == "b"
+    for mid, xml in before.items():
+        assert call("get_model_xml", model_id=mid).structured_content["xml"] == xml
+    assert call("add_stock", name="Other", initial_value="5").structured_content["model_id"] == "b"
+
+
 @pytest.mark.parametrize("flag", ["false", "true", 1, 0, None, []])
 def test_destructive_flags_require_booleans_before_model_selection(call, flag):
     for tool, args in [

@@ -40,7 +40,24 @@ pip install -e .
 ### Requirements
 
 - Python 3.10+
-- `mcp>=2.0.0,<3`
+- `mcp>=2.2.0,<3`
+
+### Upgrading an existing installation
+
+The repository's `uv.lock` applies to locked source checkouts, not to pip
+installs or cached tools. Refresh dependencies in the environment your MCP
+client uses, then restart the client.
+
+- **pip:** In a dedicated virtual environment, run
+  `python -m pip install --upgrade --upgrade-strategy eager stella-mcp`.
+  Use `"stella-mcp[sim]"` instead for simulation support. If you installed
+  from a Git checkout, update the checkout first and replace `stella-mcp`
+  with `-e .` or `-e ".[sim]"`.
+- **uvx:** Use `stella-mcp@latest` instead of `stella-mcp` in the launch
+  arguments below to refresh the cached tool. For a persistent installation
+  made with `uv tool install`, run `uv tool upgrade stella-mcp`.
+- **Locked checkout:** After updating the checkout, run `uv sync --locked`.
+  Include `--extra sim` or `--extra dev` for each extra you use.
 
 ## Configuration
 
@@ -181,8 +198,10 @@ Notes:
   optional.
 - Tools accept optional `model_id` so one workspace can manage multiple models safely.
 - `create_model` and `read_model` set the workspace's current `model_id` and return it.
-- Reading another model with an inspection tool does not select it for editing.
-  Pass `model_id` explicitly when working with more than one model.
+- Inspection tools leave the current model unchanged. Simulations and analyses
+  can still select a model. Pass `model_id` explicitly when editing across models.
+- Omit unused optional inputs such as `model_id`, `stocks`, `flows` and Boolean
+  flags. Sending `null` for these fields returns an input error.
 - Use JSON booleans for flags such as `force` and `overwrite`, not strings.
   `save_model` replaces an existing file at the specified path. Choose a new
   path to keep the original. The `overwrite` flag applies to `save_as_template` only.
