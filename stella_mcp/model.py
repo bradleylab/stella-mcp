@@ -1,11 +1,10 @@
 """Stella model state, lifecycle operations, and compatibility metadata."""
 
 import math
-import re
 import uuid
 
 from stella_mcp import layout_pipeline, model_layout, xmile_export
-from stella_mcp.equation_parser import extract_variable_references
+from stella_mcp.equation_parser import extract_variable_references, replace_identifier
 from stella_mcp.layout import BoundingBox
 from stella_mcp.model_types import (
     DEFAULT_VIEW_FONT_POINTS,
@@ -22,6 +21,17 @@ from stella_mcp.model_types import (
     Stock,
 )
 from stella_mcp.xmile_features import XmileFeatureReport
+
+
+def _equation_text(value: str | int | float, field: str = "equation") -> str:
+    """Store a textual expression or a lossless finite numeric literal."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    if isinstance(value, float) and math.isfinite(value):
+        return str(value)
+    raise ValueError(f"field '{field}' must be a string or finite number")
 
 
 class StellaModel:
@@ -125,7 +135,7 @@ class StellaModel:
         Returns normalized variable names (spaces converted to underscores).
         Filters out Stella built-in functions and keywords.
         """
-        refs = extract_variable_references(equation)
+        refs = extract_variable_references(equation, is_declared=self._has_variable)
         return {self._normalize_name(token) for token in refs}
 
     @staticmethod
@@ -189,7 +199,7 @@ class StellaModel:
     def add_stock(
         self,
         name: str,
-        initial_value: str,
+        initial_value: str | int | float,
         units: str = "",
         inflows: list[str] | None = None,
         outflows: list[str] | None = None,
@@ -201,7 +211,7 @@ class StellaModel:
         self._validate_new_variable_name(name)
         stock = Stock(
             name=name,
-            initial_value=initial_value,
+            initial_value=_equation_text(initial_value, "initial_value"),
             units=units,
             inflows=[self._normalize_name(f) for f in (inflows or [])],
             outflows=[self._normalize_name(f) for f in (outflows or [])],
@@ -216,7 +226,7 @@ class StellaModel:
     def add_flow(
         self,
         name: str,
-        equation: str,
+        equation: str | int | float,
         units: str = "",
         from_stock: str | None = None,
         to_stock: str | None = None,
@@ -236,7 +246,7 @@ class StellaModel:
 
         flow = Flow(
             name=name,
-            equation=equation,
+            equation=_equation_text(equation),
             units=units,
             from_stock=from_key,
             to_stock=to_key,
@@ -261,7 +271,7 @@ class StellaModel:
     def add_aux(
         self,
         name: str,
-        equation: str,
+        equation: str | int | float,
         units: str = "",
         x: float | None = None,
         y: float | None = None,
@@ -271,7 +281,7 @@ class StellaModel:
         self._validate_new_variable_name(name)
         aux = Aux(
             name=name,
-            equation=equation,
+            equation=_equation_text(equation),
             units=units,
             x=x,
             y=y,
@@ -437,13 +447,6 @@ class StellaModel:
         if self._has_variable(norm_name):
             raise ValueError(f"Variable '{name}' already exists")
 
-    def _replace_equation_identifier(self, equation: str, old_name: str, new_name: str) -> str:
-        """Replace exact identifier tokens in equations."""
-        if not equation or old_name == new_name:
-            return equation
-        pattern = re.compile(rf"\b{re.escape(old_name)}\b")
-        return pattern.sub(new_name, equation)
-
     @staticmethod
     def _dedupe_preserve_order(items: list[str]) -> list[str]:
         """Deduplicate while preserving order."""
@@ -461,7 +464,7 @@ class StellaModel:
             if flow.to_stock == old_norm:
                 flow.to_stock = new_norm
 
-            flow.equation = self._replace_equation_identifier(flow.equation, old_norm, new_norm)
+            flow.equation = replace_identifier(flow.equation, old_norm, new_norm)
 
         for stock in self.stocks.values():
             stock.inflows = self._dedupe_preserve_order(
@@ -470,12 +473,12 @@ class StellaModel:
             stock.outflows = self._dedupe_preserve_order(
                 [new_norm if flow_name == old_norm else flow_name for flow_name in stock.outflows]
             )
-            stock.initial_value = self._replace_equation_identifier(
+            stock.initial_value = replace_identifier(
                 stock.initial_value, old_norm, new_norm
             )
 
         for aux in self.auxs.values():
-            aux.equation = self._replace_equation_identifier(aux.equation, old_norm, new_norm)
+            aux.equation = replace_identifier(aux.equation, old_norm, new_norm)
 
         for connector in self.connectors:
             if connector.from_var == old_norm:
@@ -495,8 +498,10 @@ class StellaModel:
         kind = self._variable_kind(old_norm)
         if kind is None:
             raise ValueError(f"Variable '{old_name}' does not exist")
-        if not new_norm:
+        if not new_name.strip():
             raise ValueError("new_name cannot be empty")
+        if '"' in new_name:
+            raise ValueError("new_name cannot contain double quotes")
         if old_norm != new_norm and self._has_variable(new_norm):
             raise ValueError(f"Variable '{new_name}' already exists")
 
@@ -540,6 +545,8 @@ class StellaModel:
         - equation references must be removed manually before deletion
         - connected stock->flow structural links require force=True for stock deletion
         """
+        if not isinstance(force, bool):
+            raise ValueError("force must be a boolean")
         norm_name = self._normalize_name(name)
         kind = self._variable_kind(norm_name)
         if kind is None:
@@ -634,7 +641,7 @@ class StellaModel:
     def update_stock(
         self,
         name: str,
-        initial_value: str | None = None,
+        initial_value: str | int | float | None = None,
         units: str | None = None,
         non_negative: bool | None = None,
         x: float | None = None,
@@ -646,7 +653,7 @@ class StellaModel:
         if stock is None:
             raise ValueError(f"Stock '{name}' does not exist")
         if initial_value is not None:
-            stock.initial_value = str(initial_value)
+            stock.initial_value = _equation_text(initial_value, "initial_value")
         if units is not None:
             stock.units = str(units)
         if non_negative is not None:
@@ -662,7 +669,7 @@ class StellaModel:
     def update_flow(
         self,
         name: str,
-        equation: str | None = None,
+        equation: str | int | float | None = None,
         units: str | None = None,
         non_negative: bool | None = None,
         x: float | None = None,
@@ -675,7 +682,7 @@ class StellaModel:
         if flow is None:
             raise ValueError(f"Flow '{name}' does not exist")
         if equation is not None:
-            flow.equation = str(equation)
+            flow.equation = _equation_text(equation)
         if units is not None:
             flow.units = str(units)
         if non_negative is not None:
@@ -693,7 +700,7 @@ class StellaModel:
     def update_aux(
         self,
         name: str,
-        equation: str | None = None,
+        equation: str | int | float | None = None,
         units: str | None = None,
         x: float | None = None,
         y: float | None = None,
@@ -705,7 +712,7 @@ class StellaModel:
         if aux is None:
             raise ValueError(f"Auxiliary '{name}' does not exist")
         if equation is not None:
-            aux.equation = str(equation)
+            aux.equation = _equation_text(equation)
         if units is not None:
             aux.units = str(units)
         if x is not None:
@@ -745,14 +752,16 @@ class StellaModel:
         if module is None:
             raise ValueError(f"Module '{module_name}' does not exist")
 
+        updated = module.members.copy()
         for member in members:
             norm_member = self._normalize_name(member)
             if not self._has_variable(norm_member):
                 raise ValueError(
                     f"Module member '{member}' is not a known stock, flow, or auxiliary"
                 )
-            if norm_member not in module.members:
-                module.members.append(norm_member)
+            if norm_member not in updated:
+                updated.append(norm_member)
+        module.members = updated
         return module
 
     def remove_from_module(self, module_name: str, members: list[str]) -> Module:

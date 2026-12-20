@@ -7,12 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.1] - 2026-12-20
+
+**Rerun affected analyses.** In earlier versions, a parameter set in one
+scenario or sweep could remain active in the next. Recheck comparisons with
+different override keys, empty cases or custom baselines, and sensitivity
+analyses that varied more than one parameter. Regenerate any affected CSVs,
+deltas and rankings. Independent calls to `simulate` did not share this state.
+
 ### Fixed
 
+- Scenarios now start from the original model. The baseline is used only
+  for comparison. One-at-a-time sweeps reset parameters between curves.
+- Duplicate aliases for overrides, calibration targets and weights no longer
+  silently conflict. Comparison CSVs reject duplicate column names.
+- Calibration reports how to install missing simulation dependencies. Results flag stock
+  overrides that hold a stock constant and runs ending off the requested grid.
+- Inspection tools such as `inspect_model` and `get_model_xml` no longer
+  redirect later edits. Simulations and analyses can still select a model.
+- Invalid Boolean flags fail before dispatch, failed module additions leave
+  membership intact, and individual and batch edits preserve numeric equation precision.
+- Renaming preserves quoted names, Unicode identifiers and names containing
+  operators. Dependency checks recognize declared names such as `e`, undefined
+  stock initializers, instantaneous flow cycles and implicit delay initializers.
+  Batch tool summaries now show validation failures.
 - SVG previews now use an opaque white canvas, Stella-style double-line flow
   pipes, and distinct arrowheads for flows and information connectors.
 - The built-in SIR template's flow routes now meet the adjacent stock
   boundaries instead of leaving visible gaps.
+
+### Changed
+
+- Internal simulation exports skip diagram generation. Temporary
+  translated models are cleaned up after use, including on failure.
+- Omit unused optional inputs. Explicit `null` now fails for `model_id`,
+  Boolean flags and batch `stocks` and `flows` arrays.
+- Clients now receive destructive-operation hints for model and template saves.
+  `save_model` rejects the unsupported `overwrite` argument instead of ignoring
+  it. As before, use a new path to preserve an existing file.
+
+### Security
+
+- Stella MCP now requires Python SDK `mcp>=2.2.0,<3`. Both modern and legacy
+  stdio clients remain supported.
+- Updated the locked runtime, simulation and development dependencies. For an
+  existing installation, follow the README upgrade steps to refresh indirect
+  dependencies too. Installing the wheel does not apply the repository lockfile.
 
 ## [0.14.0] - 2026-08-09
 
@@ -422,7 +462,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...HEAD
+[0.14.1]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/bradleylab/stella-mcp/compare/v0.12.0...v0.14.0
 [0.12.0]: https://github.com/bradleylab/stella-mcp/compare/v0.11.0...v0.12.0
 [0.11.0]: https://github.com/bradleylab/stella-mcp/compare/v0.10.0...v0.11.0

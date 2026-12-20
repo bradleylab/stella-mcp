@@ -21,6 +21,7 @@ from stella_mcp.calibrate import (  # noqa: E402
     _load_observations,
     _make_residual_fn,
     _residual_vector,
+    _resolve_weights,
     _target_fit_metrics,
     calibrate,
 )
@@ -72,6 +73,28 @@ def test_inline_and_csv_observations_match(tmp_path):
     assert np.array_equal(inline["targets"][0][2], from_csv["targets"][0][2])
 
 
+def test_duplicate_weight_aliases_are_rejected():
+    model = StellaModel("Alias")
+    model.add_stock("Stored volume", "0")
+    with pytest.raises(ValueError, match="duplicate weight"):
+        _resolve_weights(model, {"Stored volume": 1, "Stored_volume": 2}, ["Stored volume"])
+
+
+@pytest.mark.parametrize("source", ["inline", "csv", "csv_duplicate_header"])
+def test_duplicate_observation_target_rejected(source, tmp_path):
+    model = StellaModel("Alias")
+    model.add_stock("Stored volume", "0")
+    if source == "inline":
+        obs = {"time": [0, 1], "targets": {"Stored volume": [0, 1], "Stored_volume": [0, 2]}}
+    else:
+        csv_path = tmp_path / "obs.csv"
+        alias = "Stored_volume" if source == "csv" else "Stored volume"
+        csv_path.write_text(f"time,Stored volume,{alias}\n0,0,0\n1,1,2\n", encoding="utf-8")
+        obs = {"csv_path": str(csv_path)}
+    with pytest.raises(ValueError, match="duplicate.*target.*Stored"):
+        _load_observations(obs, model)
+
+
 def test_observation_target_typo_raises_naming_valid():
     with pytest.raises(ValueError, match="matches no model variable"):
         _load_observations(
@@ -104,6 +127,14 @@ def test_window_boundary_and_extrapolation_guard():
         _check_obs_window(np.asarray([0.0, 10.0001]), 0.0, 10.0, 1.0)
     with pytest.raises(ValueError, match="extrapolate"):
         _check_obs_window(np.asarray([-0.5, 5.0]), 0.0, 10.0, 1.0)
+
+
+def test_calibration_warns_about_off_grid_final_time():
+    model = _accumulator_model()
+    model.sim_specs.dt = 3
+    result = calibrate(model, _obs_for_rate(2, times=(0, 5, 10)), [{"name": "rate"}])
+    assert any("10" in w and "12" in w for w in result["warnings"])
+    assert result["parameters"][0]["fitted"] == pytest.approx(2)
 
 
 def test_window_warns_when_obs_denser_than_dt():

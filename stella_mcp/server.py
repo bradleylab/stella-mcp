@@ -48,7 +48,7 @@ from .session_store import (
     WorkspaceStore,
 )
 from .tool_handlers import register_tool_handlers
-from .tool_results import success_result
+from .tool_results import BatchItemError, success_result
 from .tool_schemas import build_tool_definitions
 from .xmile import GraphicalFunction, StellaModel
 
@@ -112,6 +112,13 @@ def _set_current_model(model: StellaModel, model_id: str | None = None) -> str:
 
 def get_model(model_id: str | None = None) -> tuple[str, StellaModel]:
     return _workspace_store.get(_active_workspace_id(), model_id)
+
+
+def _get_model_for_read(model_id: str | None = None) -> tuple[str, StellaModel]:
+    """An explicit inspection must not select the target of the next edit."""
+    if model_id is None:
+        return get_model()
+    return model_id, _workspace_store.lookup(_active_workspace_id(), model_id)
 
 
 def _validate_scale(name: str, data: dict[str, Any]) -> tuple[float, float]:
@@ -231,9 +238,41 @@ def _compat_warning_suffix(warnings: list[str]) -> str:
 ToolResponse = list[TextContent] | CallToolResult
 ToolHandler = Callable[[dict[str, Any]], ToolResponse]
 _TOOL_HANDLERS: dict[str, ToolHandler] = {}
-_OUTPUT_SCHEMAS = {
-    tool.name: tool.output_schema for tool in build_tool_definitions()
-}
+_TOOLS = {tool.name: tool for tool in build_tool_definitions()}
+_OUTPUT_SCHEMAS = {name: tool.output_schema for name, tool in _TOOLS.items()}
+
+
+def _check_call_arguments(name: str, args: dict[str, Any]) -> None:
+    """Check required fields and flags before resolving a mutable model.
+
+    Nested items retain their domain-specific diagnostics (stage, index, name).
+    """
+    schema = _TOOLS[name].input_schema
+    missing = [field for field in schema.get("required", ()) if field not in args]
+    if missing:
+        raise ValueError(f"{name} missing required fields: {', '.join(missing)}")
+    properties = schema.get("properties", {})
+    for field, value in args.items():
+        if properties.get(field, {}).get("type") == "boolean" and not isinstance(value, bool):
+            raise ValueError(f"{field} must be a boolean")
+    if name in {"build_model", "add_variables"}:
+        for stage in ("stocks", "flows"):
+            items = args.get(stage, [])
+            if not isinstance(items, list):
+                raise ValueError(f"{stage} must be an array")
+            for index, item in enumerate(items):
+                if not isinstance(item, dict):
+                    raise BatchItemError(stage, index, None, "expected an object")
+                if not isinstance(item.get("non_negative", True), bool):
+                    raise BatchItemError(
+                        stage, index, item.get("name"), "non_negative must be a boolean"
+                    )
+    if "model_id" in args and (
+        not isinstance(args["model_id"], str) or not args["model_id"].strip()
+    ):
+        raise ValueError("model_id must be a non-empty string")
+    if name == "save_model" and "overwrite" in args:
+        raise ValueError("save_model does not support overwrite; use a new filepath")
 
 
 def _register_tool_handler(name: str):
@@ -247,6 +286,7 @@ def _register_tool_handler(name: str):
 register_tool_handlers(
     _register_tool_handler,
     get_model=get_model,
+    get_model_for_read=_get_model_for_read,
     set_current_model=_set_current_model,
     list_session_models=_list_session_models,
     delete_session_model=_delete_session_model,
@@ -330,6 +370,7 @@ async def call_tool(
                 name, args, protocol_version=protocol_version
             )
             args.pop("workspace_id", None)
+            _check_call_arguments(name, args)
             if name in _WORKSPACE_FREE_TOOLS:
                 response = handler(args)
             else:

@@ -1,6 +1,7 @@
 """Model validation for Stella system dynamics models."""
 
 from dataclasses import dataclass
+from graphlib import CycleError, TopologicalSorter
 
 from .equation_parser import (
     extract_quoted_references,
@@ -103,13 +104,16 @@ class ModelValidator:
 
     def _extract_variable_references(self, equation: str) -> set[str]:
         """Extract variable names referenced in an equation."""
-        return extract_variable_references(equation)
+        return extract_variable_references(equation, is_declared=self.model._has_variable)
 
     def _check_undefined_variables(self):
         """Check for references to undefined variables."""
         all_vars = self._get_all_variable_names()
 
         variables = [
+            ("Stock", name, stock.name, stock.initial_value)
+            for name, stock in self.model.stocks.items()
+        ] + [
             ("Flow", name, flow.name, flow.equation)
             for name, flow in self.model.flows.items()
         ] + [
@@ -120,7 +124,7 @@ class ModelValidator:
         for kind, name, display_name, equation in variables:
             refs = self._extract_variable_references(equation)
             quoted = extract_quoted_references(equation)
-            for ref in refs:
+            for ref in sorted(refs):
                 if self.model._normalize_name(ref) in all_vars:
                     continue
                 if ref in quoted:
@@ -284,47 +288,27 @@ class ModelValidator:
                     ))
 
     def _check_circular_dependencies(self):
-        """Check for circular dependencies in auxiliary variables (excluding stocks/flows)."""
-        # Build dependency graph for aux variables only
-        deps: dict[str, set[str]] = {}
-        aux_names = set(self.model.auxs.keys())
+        """Check same-step dependencies. Stock integration breaks a feedback cycle."""
+        equations = {**self.model.auxs, **self.model.flows}
+        graph = TopologicalSorter()
+        for name, variable in equations.items():
+            refs = extract_variable_references(
+                variable.equation, is_declared=self.model._has_variable, instantaneous=True
+            )
+            dependencies = {self.model._normalize_name(ref) for ref in refs} & equations.keys()
+            graph.add(name, *sorted(dependencies))
 
-        for name, aux in self.model.auxs.items():
-            refs = self._extract_variable_references(aux.equation)
-            # Only track dependencies on other aux variables; normalization
-            # maps quoted display-name refs onto internal keys, and unresolved
-            # quoted spans drop out of the intersection.
-            deps[name] = {self.model._normalize_name(ref) for ref in refs} & aux_names
-
-        # Check for cycles using DFS
-        def has_cycle(node: str, visited: set[str], rec_stack: set[str]) -> list[str]:
-            visited.add(node)
-            rec_stack.add(node)
-
-            for neighbor in deps.get(node, set()):
-                if neighbor not in visited:
-                    cycle = has_cycle(neighbor, visited, rec_stack)
-                    if cycle:
-                        return [node] + cycle
-                elif neighbor in rec_stack:
-                    return [node, neighbor]
-
-            rec_stack.remove(node)
-            return []
-
-        visited: set[str] = set()
-        for name in aux_names:
-            if name not in visited:
-                cycle = has_cycle(name, visited, set())
-                if cycle:
-                    cycle_str = " -> ".join(cycle)
-                    self.errors.append(ValidationError(
-                        severity="error",
-                        category="circular_dependency",
-                        message=f"Circular dependency detected among auxiliaries: {cycle_str}",
-                        variable=cycle[0]
-                    ))
-                    break  # Only report first cycle found
+        try:
+            graph.prepare()
+        except CycleError as exc:
+            # The sorter reports successors. Show the chain in "depends on" order.
+            cycle = list(reversed(exc.args[1]))
+            self.errors.append(ValidationError(
+                severity="error",
+                category="circular_dependency",
+                message=f"Circular dependency detected: {' -> '.join(cycle)}",
+                variable=cycle[0],
+            ))
 
     def _check_modules(self):
         """Check module integrity (empty modules and stale members)."""

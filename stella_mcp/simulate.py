@@ -2,8 +2,8 @@
 
 PySD is the established open-source XMILE runner; it is deliberately an
 optional extra (``stella-mcp[sim]``) so the core package keeps its single
-``mcp`` dependency. Everything here operates on a deep copy of the model
-because ``to_xml()`` mutates layout state.
+``mcp`` dependency. Internal exports omit diagram generation and use a
+copy to isolate export warnings and namespace state from the user's model.
 """
 
 from __future__ import annotations
@@ -12,19 +12,21 @@ import copy
 import math
 import tempfile
 import warnings
+from collections.abc import Iterable
 from contextlib import contextmanager
 from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
 from .xmile import StellaModel
+from .xmile_export import model_to_xml
 from .xmile_features import ensure_supported_for_simulation
 
 DEFAULT_MAX_POINTS = 101
 
 
 class SimulationDependencyError(RuntimeError):
-    """Raised when the optional pysd dependency is not installed."""
+    """Raised when an optional simulation dependency is not installed."""
 
 
 def _import_pysd():
@@ -105,10 +107,13 @@ def resolve_overrides(
                 f"Override '{name}' matches no model variable. "
                 f"Valid names: {candidates}"
             )
+        display = model._display_name(key)
+        if display in resolved:
+            raise ValueError(f"duplicate override for '{display}'; use only one spelling")
         numeric = float(value)
         if not math.isfinite(numeric):
             raise ValueError(f"override '{name}' must be a finite number")
-        resolved[model._display_name(key)] = numeric
+        resolved[display] = numeric
     return resolved
 
 
@@ -165,8 +170,31 @@ def method_warnings(model: StellaModel) -> list[str]:
     return []
 
 
-def simulation_backend_metadata(model: StellaModel) -> dict[str, Any]:
+def stock_override_warnings(model: StellaModel, names: Iterable[str]) -> list[str]:
+    """Distinguish PySD's constant replacement from setting an initial stock."""
+    return [
+        f"PySD holds stock '{model._display_name(name)}' constant for the entire run; "
+        "this override does not set just its initial value."
+        for name in names
+        if model._normalize_name(name) in model.stocks
+    ]
+
+
+def simulation_backend_metadata(model: StellaModel, results: Any = None) -> dict[str, Any]:
     """Return additive provenance for a successful PySD-backed operation."""
+    warnings_out = method_warnings(model)
+    specs = model.sim_specs
+    if results is not None and len(results.index) and specs.dt > 0:
+        final_time = float(results.index[-1])
+        # PySD rounds timestamps. Ignore nominally aligned fractional steps
+        # even when the reported timestamp has fewer decimal places.
+        steps = (specs.stop - specs.start) / specs.dt
+        if final_time != specs.stop and abs(steps - round(steps)) > math.ulp(steps):
+            warnings_out.append(
+                f"Requested stop={specs.stop} is off the simulation time grid "
+                f"(start={specs.start}, dt={specs.dt}). PySD's final point is at "
+                f"t={final_time}; summaries use that point."
+            )
     return {
         "name": "PySD",
         "version": package_version("pysd"),
@@ -176,7 +204,7 @@ def simulation_backend_metadata(model: StellaModel) -> dict[str, Any]:
             "status": "passed",
             "feature_codes": [],
         },
-        "warnings": method_warnings(model),
+        "warnings": warnings_out,
     }
 
 
@@ -184,31 +212,20 @@ def simulation_backend_metadata(model: StellaModel) -> dict[str, Any]:
 def _compile_runner(model: StellaModel):
     """Compile ``model`` into a PySD runner once, yielding the runner.
 
-    The model is deep-copied and written to a temp ``.stmx`` (export mutates
-    layout state; the XMILE writer also handles the GRAPH(input) -> spec-form
-    rewrite for gf-bearing equations). The temp file is kept for the lifetime
-    of the context so repeated ``runner.run(params=...)`` calls are safe, then
-    removed. PySD is stateless across ``run()`` calls (verified 2026-06-11:
-    a run after a different-params run reproduces a fresh-compile result
-    byte-for-byte), so callers may loop ``runner.run(params=...)`` with
-    different params and reuse a single compiled model across a sweep.
+    Keep the translated Python module alongside its view-free XMILE until
+    the last run: PySD retains overrides, and independent cases need
+    ``runner.run(reload=True, ...)`` to restore the original equations.
     """
     ensure_supported_for_simulation(model.xmile_feature_report)
     pysd = _import_pysd()
     sim_model = copy.deepcopy(model)
-    handle = tempfile.NamedTemporaryFile(
-        suffix=".stmx", mode="w", delete=False, encoding="utf-8"
-    )
-    tmp_path = Path(handle.name)
-    try:
-        with handle:
-            handle.write(sim_model.to_xml())
+    with tempfile.TemporaryDirectory(prefix="stella-mcp-") as directory:
+        tmp_path = Path(directory) / "model.stmx"
+        tmp_path.write_text(model_to_xml(sim_model, include_views=False), encoding="utf-8")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             runner = pysd.read_xmile(str(tmp_path))
             yield runner
-    finally:
-        tmp_path.unlink(missing_ok=True)
 
 
 def summarize_run(
@@ -281,7 +298,6 @@ def run_simulation(
 
     resolved_overrides = resolve_overrides(model, overrides)
     report_keys = resolve_report_keys(model, include)
-    sim_warnings = method_warnings(model)
 
     with _compile_runner(model) as runner:
         results = runner.run(params=resolved_overrides or None)
@@ -290,10 +306,11 @@ def run_simulation(
         results.to_csv(save_results_csv, index_label="time")
 
     series, series_warnings = summarize_run(results, report_keys, model, max_points)
-    sim_warnings.extend(series_warnings)
+    backend = simulation_backend_metadata(model, results)
+    backend["warnings"].extend(stock_override_warnings(model, resolved_overrides))
 
     return {
-        "backend": simulation_backend_metadata(model),
+        "backend": backend,
         "sim_specs": {
             "start": model.sim_specs.start,
             "stop": model.sim_specs.stop,
@@ -302,7 +319,7 @@ def run_simulation(
             "time_units": model.sim_specs.time_units,
         },
         "overrides": resolved_overrides,
-        "warnings": sim_warnings,
+        "warnings": backend["warnings"] + series_warnings,
         "series": series,
         "csv_path": save_results_csv,
     }

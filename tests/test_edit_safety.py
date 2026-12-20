@@ -1,0 +1,167 @@
+"""Regression tests for model selection and destructive edit safety."""
+
+import asyncio
+
+import pytest
+from mcp.types import LATEST_PROTOCOL_VERSION
+
+from stella_mcp import server
+from stella_mcp.templates import save_user_template
+from stella_mcp.xmile import StellaModel
+
+
+@pytest.fixture
+def call(tmp_path, monkeypatch):
+    monkeypatch.setenv("STELLA_MCP_TEMPLATE_DIR", str(tmp_path))
+    server._clear_session_store()
+    workspace = asyncio.run(server.call_tool("create_workspace", {})).structured_content
+
+    def invoke(tool, **args):
+        return asyncio.run(
+            server.call_tool(tool, workspace | args, protocol_version=LATEST_PROTOCOL_VERSION)
+        )
+
+    assert not invoke(
+        "build_model",
+        model_id="a",
+        name="First",
+        stocks=[{"name": "Tank", "initial_value": "1"}],
+        flows=[{"name": "input", "equation": "2", "to_stock": "Tank"}],
+    ).is_error
+    assert not invoke("create_model", model_id="b", name="Second").is_error
+    return invoke
+
+
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "inspect_model",
+        "validate_model",
+        "list_variables",
+        "list_modules",
+        "list_connectors",
+        "get_model_xml",
+    ],
+)
+def test_read_preserves_implicit_edit_target(call, tool):
+    assert not call(tool, model_id="a").is_error
+    edit = call("add_stock", name="Other", initial_value="5")
+    assert edit.structured_content["model_id"] == "b"
+    assert not call("add_aux", model_id="a", name="rate", equation="0.1").is_error
+    assert call("list_variables").structured_content["model_id"] == "a"
+
+
+@pytest.mark.parametrize(
+    "tool, args",
+    [
+        ("add_stock", {"model_id": None, "name": "Other", "initial_value": "5"}),
+        (
+            "update_stock",
+            {"model_id": "a", "name": "Tank", "initial_value": "5", "non_negative": None},
+        ),
+        ("add_variables", {"model_id": "a", "stocks": None}),
+        ("add_variables", {"model_id": "a", "flows": None}),
+    ],
+)
+def test_null_is_not_an_omitted_edit_argument(call, tool, args):
+    before = {
+        mid: call("get_model_xml", model_id=mid).structured_content["xml"] for mid in ("a", "b")
+    }
+    result = call(tool, **args)
+    assert result.is_error
+    assert result.structured_content["error"]["code"] == "invalid_input"
+    assert call("list_variables").structured_content["model_id"] == "b"
+    for mid, xml in before.items():
+        assert call("get_model_xml", model_id=mid).structured_content["xml"] == xml
+    assert call("add_stock", name="Other", initial_value="5").structured_content["model_id"] == "b"
+
+
+@pytest.mark.parametrize("flag", ["false", "true", 1, 0, None, []])
+def test_destructive_flags_require_booleans_before_model_selection(call, flag):
+    for tool, args in [
+        ("delete_variable", {"name": "Tank", "force": flag}),
+        ("save_as_template", {"template_name": "demo", "overwrite": flag}),
+    ]:
+        result = call(tool, model_id="a", **args)
+        assert result.is_error
+        assert result.structured_content["error"]["code"] == "invalid_input"
+        assert "boolean" in result.content[0].text
+        assert call("list_variables").structured_content["model_id"] == "b"
+    assert call("delete_variable", model_id="a", name="Tank", force=False).is_error
+    assert not call("delete_variable", model_id="a", name="Tank", force=True).is_error
+
+
+@pytest.mark.parametrize("tool", ["build_model", "add_variables"])
+@pytest.mark.parametrize("stage", ["stocks", "flows"])
+def test_invalid_batch_flags_do_not_select_or_edit_models(call, tool, stage):
+    args = {"name": "Replace"} if tool == "build_model" else {}
+    field = "initial_value" if stage == "stocks" else "equation"
+    args[stage] = [
+        {"name": "first", field: "0", "non_negative": False},
+        {"name": "second", field: "1", "non_negative": "false"},
+    ]
+    result = call(tool, model_id="new" if tool == "build_model" else "a", **args)
+    assert result.is_error
+    error = result.structured_content["error"]
+    assert error["code"] == "invalid_input" and "non_negative" in error["message"]
+    assert (error["stage"], error["index"], error["item_name"]) == (stage, 1, "second")
+    assert call("list_variables").structured_content["model_id"] == "b"
+    xml = call("get_model_xml", model_id="a").structured_content["xml"]
+    assert "Tank" in xml and "first" not in xml and "second" not in xml
+
+
+def test_direct_calls_also_reject_string_flags(monkeypatch, tmp_path):
+    monkeypatch.setenv("STELLA_MCP_TEMPLATE_DIR", str(tmp_path))
+    model = StellaModel()
+    model.add_stock("Tank", "1")
+    model.add_flow("input", "2", to_stock="Tank")
+    with pytest.raises(ValueError, match="boolean"):
+        model.delete_variable("Tank", force="false")
+    with pytest.raises(ValueError, match="boolean"):
+        save_user_template("demo", model, overwrite="false")
+    assert "Tank" in model.stocks
+    assert not list(tmp_path.iterdir())
+
+
+def test_equation_literals_survive_individual_and_batch_edits(call):
+    value = 1.23456789123456
+    assert not call("add_stock", name="Tank", initial_value=100).is_error
+    assert not call("add_aux", name="rate", equation=value).is_error
+    assert not call("add_flow", name="output", equation=value, from_stock="Tank").is_error
+    assert not call("add_variables", auxs=[{"name": "other", "equation": value}]).is_error
+    result = call("get_model_xml")
+    assert not result.is_error
+    assert result.structured_content["xml"].count(f"<eqn>{value}</eqn>") == 3
+
+
+@pytest.mark.parametrize("bad", [True, {}, [], float("inf"), float("nan")])
+def test_invalid_equations_never_corrupt_a_model(call, bad):
+    assert call("add_aux", name="k", equation=bad).is_error
+    assert not call("add_aux", name="k", equation="1").is_error
+    assert call("update_aux", name="k", equation=bad).is_error
+    assert "<eqn>1</eqn>" in call("get_model_xml").structured_content["xml"]
+
+
+def test_missing_input_names_the_field(call):
+    result = call("add_stock", name="S")
+    assert result.structured_content["error"]["code"] == "invalid_input"
+    assert "initial_value" in result.content[0].text
+
+
+def test_unsupported_overwrite_flag_does_not_replace_file(call, tmp_path):
+    path = tmp_path / "saved.stmx"
+    path.write_text("preserve me", encoding="utf-8")
+    denied = call("save_model", filepath=str(path), overwrite=False)
+    assert denied.structured_content["error"]["code"] == "invalid_input"
+    assert path.read_text(encoding="utf-8") == "preserve me"
+
+
+def test_invalid_module_addition_leaves_members_unchanged():
+    model = StellaModel()
+    model.add_stock("Tank", "1")
+    group = model.create_module("Group")
+    with pytest.raises(ValueError, match="missing"):
+        model.add_to_module("Group", ["Tank", "missing"])
+    assert not group.members
+    model.add_to_module("Group", ["Tank", "Tank"])
+    assert group.members == ["Tank"]

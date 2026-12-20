@@ -15,7 +15,9 @@ _READ_ONLY_TOOLS = {
     "list_models", "list_modules", "list_templates", "list_variables",
     "validate_model",
 }
-_DESTRUCTIVE_TOOLS = {"delete_model", "delete_module", "delete_variable"}
+_DESTRUCTIVE_TOOLS = {
+    "delete_model", "delete_module", "delete_variable", "save_model", "save_as_template",
+}
 # Optional file writes only; safe to repeat with the same arguments.
 # calibrate qualifies because differential_evolution is always seeded
 # (seed=None is rejected), so a call is deterministic given its inputs; exposing
@@ -28,7 +30,7 @@ _MUTATING_TOOLS = {
     "add_aux", "add_connector", "add_flow", "add_stock", "add_to_module",
     "add_variables", "auto_place_module_boxes", "build_model", "create_model",
     "create_module", "load_template", "read_model", "remove_from_module",
-    "rename_module", "rename_variable", "save_as_template", "save_model",
+    "rename_module", "rename_variable",
     "set_connector_routing", "set_module_style", "set_module_view",
     "set_sim_specs", "sync_connectors_from_equations", "update_aux",
     "update_flow", "update_stock",

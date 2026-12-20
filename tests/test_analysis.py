@@ -5,7 +5,9 @@ test_simulate.py; the dependency-missing path is covered elsewhere.
 """
 
 import asyncio
+import csv
 import math
+from unittest.mock import patch
 
 import pytest
 
@@ -17,6 +19,7 @@ from stella_mcp.analysis import (  # noqa: E402
     compare_scenarios,
     sensitivity_analysis,
 )
+from stella_mcp.simulate import run_simulation  # noqa: E402
 from stella_mcp.xmile import StellaModel  # noqa: E402
 
 
@@ -35,7 +38,112 @@ def _final(series: list[dict], name: str) -> float:
     return match["summary"]["final"]
 
 
+def _two_rate_model() -> StellaModel:
+    model = StellaModel("Supply")
+    model.sim_specs.start, model.sim_specs.stop, model.sim_specs.dt = 0, 4, 1
+    model.add_stock("Volume", "10")
+    model.add_aux("rate", "2")
+    model.add_aux("factor", "3")
+    model.add_flow("supply", "rate * factor", to_stock="Volume")
+    return model
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("baseline", [None, {"supply": 1}])
+def test_independent_scenarios_and_csv(tmp_path, baseline, reverse):
+    """A reference may replace an equation, but the cases must start from the model."""
+    model = _two_rate_model()
+    cases = [
+        {"name": "fast", "overrides": {"rate": 5}},
+        {"name": "ordinary", "overrides": {}},
+        {"name": "double", "overrides": {"factor": 2}},
+    ]
+    if reverse:
+        cases.reverse()
+    include = ["Volume", "supply", "rate", "factor"]
+    csv_path = tmp_path / "comparison.csv"
+    with patch.object(pysd, "read_xmile", wraps=pysd.read_xmile) as translate:
+        result = compare_scenarios(
+            model, cases, baseline=baseline, include=include, save_comparison_csv=str(csv_path)
+        )
+        translate.assert_called_once()
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        rows = list(csv.DictReader(handle))
+    runs = {"baseline": result["baseline"], **{c["name"]: c for c in result["scenarios"]}}
+    expected = {"baseline": baseline, **{c["name"]: c["overrides"] for c in cases}}
+    assert list(runs) == list(expected)
+    for name, overrides in expected.items():
+        independent = run_simulation(model, overrides=overrides, include=include)
+        assert runs[name]["series"] == independent["series"]
+        for series in independent["series"]:
+            column = f"{series['name']}__{name}"
+            points = [{"t": float(r["time"]), "value": float(r[column])} for r in rows]
+            assert points == series["points"]
+            if name != "baseline":
+                delta = runs[name]["delta_vs_baseline"][series["name"]]
+                base = _final(result["baseline"]["series"], series["name"])
+                assert delta["final_abs"] == series["summary"]["final"] - base
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_independent_sweeps_and_csv(tmp_path, reverse):
+    model = _two_rate_model()
+    params = [{"name": "rate", "values": [4, 5]}, {"name": "factor", "values": [1, 6]}]
+    if reverse:
+        params.reverse()
+    csv_path = tmp_path / "sweep.csv"
+    with patch.object(pysd, "read_xmile", wraps=pysd.read_xmile) as translate:
+        result = sensitivity_analysis(
+            model,
+            params,
+            output={"variable": "Volume"},
+            include_series=True,
+            save_sweep_csv=str(csv_path),
+        )
+        translate.assert_called_once()
+    assert result["baseline"]["metric_value"] == _final(run_simulation(model)["series"], "Volume")
+    expected_rows = []
+    for spec, sweep in zip(params, result["parameters"], strict=True):
+        name = spec["name"]
+        assert sweep["name"] == name
+        for value, point in zip(spec["values"], sweep["points"], strict=True):
+            series = run_simulation(model, overrides={name: value})["series"]
+            metric = _final(series, "Volume")
+            assert point == {"value": value, "metric": metric, "series": series}
+            expected_rows.append((name, value, metric))
+    with csv_path.open(newline="", encoding="utf-8") as handle:
+        rows = [(r["parameter"], float(r["value"]), float(r["final"])) for r in csv.DictReader(handle)]
+        assert rows == expected_rows
+
+
 # --- core comparison ---------------------------------------------------------
+
+def test_analysis_warnings_are_scoped_to_each_stock_override():
+    model = _two_rate_model()
+    model.sim_specs.stop = 3.5
+    cases = [
+        {"name": "fixed", "overrides": {"Volume": 5}},
+        {"name": "original", "overrides": {}},
+    ]
+    result = compare_scenarios(model, cases, baseline={"Volume": 12})
+    assert any("3.5" in w and "4" in w for w in result["backend"]["warnings"])
+    assert any("Volume" in w and "constant" in w for w in result["baseline"]["warnings"])
+    fixed, original = result["scenarios"]
+    assert any("Volume" in w and "constant" in w for w in fixed["warnings"])
+    assert not any("constant" in w for w in original["warnings"])
+    assert _final(original["series"], "Volume") == 34
+
+    result = sensitivity_analysis(
+        model,
+        [{"name": "Volume", "values": [2, 5]}, {"name": "rate", "values": [1, 2]}],
+        output={"variable": "Volume"},
+    )
+    assert any("3.5" in w and "4" in w for w in result["warnings"])
+    fixed, ordinary = result["parameters"]
+    assert any("Volume" in w and "constant" in w for w in fixed["warnings"])
+    assert not any("constant" in w for w in ordinary["warnings"])
+    assert ordinary["points"][-1]["metric"] == 34
+
 
 def test_scenarios_differ_and_deltas_match_baseline():
     result = compare_scenarios(
@@ -108,6 +216,18 @@ def test_duplicate_scenario_names_raise():
                 {"name": "x", "overrides": {"rate": 0.2}},
             ],
         )
+
+
+def test_ambiguous_comparison_csv_does_not_overwrite_file(tmp_path):
+    target = tmp_path / "cmp.csv"
+    target.write_text("keep", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate CSV column.*baseline"):
+        compare_scenarios(
+            _growth_model(),
+            scenarios=[{"name": "baseline", "overrides": {"rate": 0.2}}],
+            save_comparison_csv=str(target),
+        )
+    assert target.read_text(encoding="utf-8") == "keep"
 
 
 def test_empty_scenarios_raise():

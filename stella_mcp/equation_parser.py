@@ -1,6 +1,7 @@
 """Shared equation parsing helpers for Stella-style expressions."""
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 # Reserved tokens that must not be treated as variable references.
@@ -63,8 +64,16 @@ _LEGACY_COMPAT_TOKENS = {
 STELLA_IDENTIFIER_RESERVED_TOKENS = _XMILE_SPEC_TOKENS | _STELLA_EXTENSION_TOKENS
 STELLA_RESERVED_TOKENS = STELLA_IDENTIFIER_RESERVED_TOKENS | _LEGACY_COMPAT_TOKENS
 
-_TOKEN_PATTERN = re.compile(r"\b([A-Za-z_][A-Za-z0-9_]*)\b")
 _QUOTED_SPAN_PATTERN = re.compile(r'"([^"]*)"')
+_BARE = re.compile(r"[^\W\d][\w'$]*")
+_TOKEN = re.compile(rf'"(?P<quoted>[^"]*)"|\b(?P<word>{_BARE.pattern})|[(),]')
+_CALL = re.compile(r"\s*\(")
+# Argument position (one-based) of the explicit initial value. Without it
+# the input is also needed at initialization, so a loop is still possible.
+_INITIAL_ARG = {
+    "PREVIOUS": 2, "DELAY": 3, "DELAY1": 3, "DELAY3": 3, "DELAYN": 4,
+    "SMTH1": 3, "SMTH3": 3, "SMTHN": 4,
+}
 
 
 class StellaReservedIdentifierError(ValueError):
@@ -125,23 +134,84 @@ def extract_quoted_references(equation: str) -> set[str]:
     }
 
 
-def extract_variable_references(equation: str) -> set[str]:
+def _is_function(match: re.Match[str]) -> bool:
+    word = match["word"]
+    return bool(
+        word and word.upper() in STELLA_RESERVED_TOKENS and _CALL.match(match.string, match.end())
+    )
+
+
+def replace_identifier(equation: str, old_key: str, new_key: str) -> str:
+    """Rename complete references, retaining display quotes and built-in calls."""
+    if old_key == new_key:
+        return equation
+    quoted = '"' + new_key.replace("_", " ") + '"'
+    bare = _BARE.fullmatch(new_key) and not is_stella_reserved_identifier(new_key)
+
+    def replace(match: re.Match[str]) -> str:
+        if match["quoted"] is not None:
+            if match["quoted"].replace(" ", "_") == old_key:
+                return quoted
+        elif match["word"] == old_key and not _is_function(match):
+            return new_key if bare else quoted
+        return match[0]
+
+    return _TOKEN.sub(replace, equation)
+
+
+def _initialized_calls(equation: str) -> set[int]:
+    """Locate opening parentheses of delays with a separate initial value."""
+    starts = set()
+    stack: list[tuple[int, int | None, int]] = []
+    initial_arg = None
+    for match in _TOKEN.finditer(equation):
+        if match[0] == "(":
+            stack.append((match.start(), initial_arg, 1))
+        elif match[0] == "," and stack:
+            start, position, count = stack[-1]
+            stack[-1] = start, position, count + 1
+        elif match[0] == ")" and stack:
+            start, position, count = stack.pop()
+            if count == position:
+                starts.add(start)
+        initial_arg = _INITIAL_ARG.get(match[0].upper()) if _is_function(match) else None
+    return starts
+
+
+def extract_variable_references(
+    equation: str,
+    *,
+    is_declared: Callable[[str], bool] | None = None,
+    instantaneous: bool = False,
+) -> set[str]:
     """Extract variable-like identifiers from an equation.
 
     Returns identifiers exactly as they appear (case preserved), including
-    the inner text of quoted identifiers. Reserved Stella tokens and
-    numeric literals are filtered out.
+    the inner text of quoted identifiers. Declared variables may share
+    names with reserved tokens, but built-in calls remain functions.
+    For cycle checks only, omit references to previous state.
     """
     if not equation:
         return set()
 
-    refs = extract_quoted_references(equation)
-
-    # Remove quoted spans before token-scanning so their contents are not
-    # re-tokenized word by word.
-    equation = _QUOTED_SPAN_PATTERN.sub("", equation)
-
-    for token in _TOKEN_PATTERN.findall(equation):
-        if not _is_reserved_or_numeric(token):
-            refs.add(token)
+    refs: set[str] = set()
+    delayed: list[bool] = []
+    initialized = _initialized_calls(equation) if instantaneous and "(" in equation else set()
+    for match in _TOKEN.finditer(equation):
+        if match[0] == "(":
+            delayed.append(match.start() in initialized)
+        elif match[0] == ")":
+            if delayed:
+                delayed.pop()
+        elif match[0] == ",":
+            if delayed:
+                delayed[-1] = False
+        elif not _is_function(match) and not any(delayed):
+            token = match["word"] or match["quoted"]
+            if not token.strip():
+                continue
+            if not _is_reserved_or_numeric(token) or (
+                is_declared and is_declared(token.replace(" ", "_"))
+            ):
+                refs.add(token)
     return refs

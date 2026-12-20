@@ -300,6 +300,8 @@ def save_user_template(
     tags: list[str] | None = None,
 ) -> TemplateInfo:
     """Save a model as a user-defined template."""
+    if not isinstance(overwrite, bool):
+        raise ValueError("overwrite must be a boolean")
     canonical_name = _canonical_template_name(template_name)
     directory = user_template_dir()
     directory.mkdir(parents=True, exist_ok=True)

@@ -6,12 +6,16 @@ which runs without the sim extra.
 """
 
 import asyncio
+import tempfile
+from pathlib import Path
 
 import pytest
 
 pysd = pytest.importorskip("pysd")
 
 from stella_mcp import server as server_mod  # noqa: E402
+from stella_mcp.simulate import _compile_runner, run_simulation  # noqa: E402
+from stella_mcp.xmile import StellaModel  # noqa: E402
 
 
 def _call(name, arguments):
@@ -107,6 +111,23 @@ def test_simulate_rk4_model_warns_euler_only(monkeypatch):
     ]
 
 
+def test_text_summaries_disclose_constant_stocks_and_actual_endpoint(monkeypatch):
+    _build_growth_model(monkeypatch, 4040)
+    assert not _call("set_sim_specs", {"stop": 1, "dt": 0.3}).is_error
+    for name, args in [
+        ("simulate", {"overrides": {"Population": 5}}),
+        ("compare_scenarios", {"scenarios": [{"name": "fixed", "overrides": {"Population": 5}}]}),
+        ("sensitivity_analysis", {
+            "parameters": [{"name": "Population", "values": [5, 10]}],
+            "output": {"variable": "Population", "metric": "final"},
+        }),
+    ]:
+        response = _call(name, args)
+        assert not response.is_error
+        assert "constant" in response.content[0].text
+        assert "1.2" in response.content[0].text
+
+
 def test_simulate_does_not_mutate_session_model(monkeypatch):
     """The session model's layout state and equations must be untouched."""
     _fresh_session(monkeypatch, 4005)
@@ -168,6 +189,92 @@ def test_simulate_include_selects_variables(monkeypatch):
 
     names = [s["name"] for s in result.structured_content["series"]]
     assert names == ["growth"]
+
+
+def test_rename_preserves_results_for_unicode_and_operator_names():
+    model = StellaModel("Rename")
+    model.sim_specs.start, model.sim_specs.stop, model.sim_specs.dt = 0, 1, 1
+    model.add_stock("Tank", "0")
+    model.add_aux("β", "7")
+    model.add_aux("a", "5")
+    model.add_aux("b", "3")
+    model.add_flow("supply", "β + 1", to_stock="Tank")
+    assert run_simulation(model)["series"][0]["summary"]["final"] == 8
+    model.rename_variable("β", "a-b")
+    assert run_simulation(model)["series"][0]["summary"]["final"] == 8
+
+
+def test_duplicate_override_aliases_are_rejected():
+    model = StellaModel("Alias")
+    model.add_stock("Stored volume", "0")
+    with pytest.raises(ValueError, match="duplicate override"):
+        run_simulation(model, overrides={"Stored volume": 1, "Stored_volume": 2})
+
+
+def test_stock_override_and_off_grid_endpoint_are_disclosed():
+    model = StellaModel("Volume")
+    model.sim_specs.start, model.sim_specs.stop, model.sim_specs.dt = 0, 1, 0.3
+    model.add_stock("Stored water", "0")
+    model.add_flow("supply", "2", to_stock="Stored water")
+    result = run_simulation(model, overrides={"Stored_water": 3})
+    points = result["series"][0]["points"]
+    assert {p["value"] for p in points} == {3}
+    assert points[-1]["t"] == 1.2 and result["sim_specs"]["stop"] == 1
+    assert any("Stored water" in w and "constant" in w for w in result["warnings"])
+    assert any("1.2" in w and "stop" in w for w in result["warnings"])
+    model.sim_specs.dt = 0.1
+    assert run_simulation(model, overrides={"supply": 3})["warnings"] == []
+
+
+def test_only_simulation_skips_diagram_generation(monkeypatch):
+    model = StellaModel("Layout")
+    model.add_stock("Volume", "10")
+    layout_calls = []
+    for method in ("_auto_layout", "_recalculate_flow_points", "_snap_auto_geometry",
+                   "_calculate_connector_angles"):
+        monkeypatch.setattr(
+            StellaModel, method, lambda self, **kwargs: layout_calls.append(self)
+        )
+    read_xmile = pysd.read_xmile
+
+    def translate(path):
+        assert "<views>" not in Path(path).read_text(encoding="utf-8")
+        return read_xmile(path)
+
+    monkeypatch.setattr(pysd, "read_xmile", translate)
+    run_simulation(model)
+    assert layout_calls == []
+    assert "<views>" in model.to_xml()
+    assert layout_calls == [model]
+
+
+@pytest.mark.parametrize("failure", [None, "translate", "run"])
+def test_compile_runner_cleans_generated_files(monkeypatch, tmp_path, failure):
+    model = StellaModel("Cleanup")
+    model.add_stock("Volume", "10")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    read_xmile = pysd.read_xmile
+
+    def translate(path):
+        runner = read_xmile(path)
+        assert Path(path).exists() and Path(path).with_suffix(".py").exists()
+        if failure == "translate":
+            raise RuntimeError("translate")
+        return runner
+
+    def exercise():
+        with _compile_runner(model) as runner:
+            runner.run(reload=True)
+            if failure == "run":
+                raise RuntimeError("run")
+
+    monkeypatch.setattr(pysd, "read_xmile", translate)
+    if failure:
+        with pytest.raises(RuntimeError, match=failure):
+            exercise()
+    else:
+        exercise()
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_series_summary_excludes_non_finite_values():

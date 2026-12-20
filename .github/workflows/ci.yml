@@ -62,7 +62,14 @@ jobs:
           python-version: "3.10"
           cache-suffix: mcp-floor
       - name: Run suite against the mcp version floor
-        run: uv run --with "mcp==2.0.0" --extra dev python -m pytest
+        env:
+          MCP_FLOOR: "2.2.0"
+        run: |
+          uv run --locked --with "mcp==$MCP_FLOOR" --extra dev python -c '
+          import os
+          from importlib.metadata import version
+          assert version("mcp") == os.environ["MCP_FLOOR"], version("mcp")'
+          uv run --locked --with "mcp==$MCP_FLOOR" --extra dev python -m pytest
 
   package:
     needs: [test, test-sim, test-mcp-floor]

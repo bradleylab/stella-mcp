@@ -40,7 +40,24 @@ pip install -e .
 ### Requirements
 
 - Python 3.10+
-- `mcp>=2.0.0,<3`
+- `mcp>=2.2.0,<3`
+
+### Upgrading an existing installation
+
+The repository's `uv.lock` applies to locked source checkouts, not to pip
+installs or cached tools. Refresh dependencies in the environment your MCP
+client uses, then restart the client.
+
+- **pip:** In a dedicated virtual environment, run
+  `python -m pip install --upgrade --upgrade-strategy eager stella-mcp`.
+  Use `"stella-mcp[sim]"` instead for simulation support. If you installed
+  from a Git checkout, update the checkout first and replace `stella-mcp`
+  with `-e .` or `-e ".[sim]"`.
+- **uvx:** Use `stella-mcp@latest` instead of `stella-mcp` in the launch
+  arguments below to refresh the cached tool. For a persistent installation
+  made with `uv tool install`, run `uv tool upgrade stella-mcp`.
+- **Locked checkout:** After updating the checkout, run `uv sync --locked`.
+  Include `--extra sim` or `--extra dev` for each extra you use.
 
 ## Configuration
 
@@ -181,6 +198,13 @@ Notes:
   optional.
 - Tools accept optional `model_id` so one workspace can manage multiple models safely.
 - `create_model` and `read_model` set the workspace's current `model_id` and return it.
+- Inspection tools leave the current model unchanged. Simulations and analyses
+  can still select a model. Pass `model_id` explicitly when editing across models.
+- Omit unused optional inputs such as `model_id`, `stocks`, `flows` and Boolean
+  flags. Sending `null` for these fields returns an input error.
+- Use JSON booleans for flags such as `force` and `overwrite`, not strings.
+  `save_model` replaces an existing file at the specified path. Choose a new
+  path to keep the original. The `overwrite` flag applies to `save_as_template` only.
 - `add_flow` and `add_aux` support optional `graphical_function` payloads (`ypts` plus exactly one of `xscale` or `xpts`).
 - `add_stock`/`add_flow`/`add_aux` reject duplicate variable names across variable types; `add_connector` requires both variables to exist.
 - `set_connector_routing` can target a connector by `connector_uid` or by `from_var` + `to_var`.
@@ -517,12 +541,23 @@ Notes and caveats:
   The stock trajectories still reach zero together at the next model time.
 - `overrides` accepts variable names in display (`"growth rate"`) or
   underscore (`growth_rate`) form and replaces the variable with a constant.
+  Use only one spelling per variable in a given override set.
+  Overriding a stock holds it constant throughout the run. To change its
+  starting value instead, use `update_stock` on a copy of the model.
+- If the time step does not divide the requested interval evenly, check the
+  reported final timestamp and warnings before interpreting final values.
 - `save_results_csv` writes the full-resolution results table with a `time`
   column.
 - The workspace model is never modified by simulation (the run uses a
   throwaway copy).
 
 ## Scenario Comparison
+
+**Upgrading to 0.14.1:** Rerun older comparisons if cases supplied different
+sets of overrides or used a custom baseline. Also rerun multi-parameter
+sensitivity analyses. Earlier versions could carry a replacement into the next
+case or sweep, affecting results, exported CSVs and rankings. Separate
+`simulate` calls did not share these replacements.
 
 The `compare_scenarios` tool answers "what happens under these alternative
 assumptions?" — it runs several named override sets against a baseline (the
@@ -545,10 +580,11 @@ variable: `final_abs`, `final_pct` (percent change of the final value), and
 - `baseline` is optional — pass an override set to measure deltas against, or
   omit it to compare against the unmodified model.
 - `save_comparison_csv` writes a wide table with one column per
-  `variable__scenario` (and `variable__baseline`).
-- The compiled model is reused across every scenario in one call, so a
-  comparison is roughly as cheap as a single simulation plus one run per
-  scenario.
+  `variable__scenario` (and `variable__baseline`). The name `baseline` is
+  reserved in CSV output. Duplicate column names fail before writing.
+- Each case starts from the original model, not the baseline or previous
+  scenario. Include shared overrides in every case that needs them. The model
+  is translated once and reset between cases.
 
 ## Sensitivity Analysis
 
@@ -618,7 +654,8 @@ metrics for each target, optimizer status/configuration, and warnings. Notes:
   simulation is linearly interpolated onto the observation times. Observation
   times **outside** the window are rejected (no extrapolation). All targets
   share one strictly-increasing time grid; observations are loaded inline or
-  from a `csv_path` (first column time, the rest targets).
+  from a `csv_path` (first column time, the rest targets). Supply each target
+  and its weight only once, even when its display name and underscore form differ.
 - Optional per-target `weights` are residual multipliers: the optimizer uses
   `weight * (simulated - observed)`. Inverse measurement-standard-deviation
   values give normalized residuals. Because weighted errors may mix units,
@@ -634,8 +671,8 @@ Beyond tools, the server exposes MCP-native affordances:
 - **Tool annotations.** Every tool carries hints (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`) so clients can manage permissions and
   parallelize read-only calls. Inspection tools (`inspect_model`,
-  `validate_model`, `list_*`, `get_model_xml`) are read-only; `delete_*` are
-  marked destructive.
+  `validate_model`, `list_*`, `get_model_xml`) are read-only. Deletion tools,
+  `save_model`, and `save_as_template` are marked destructive.
 - **Resources.** Templates and workspace models are readable as resources:
   - `stella://templates/{name}` — a built-in or user template's `.stmx`
   - `stella://workspaces/{workspace_id}/models/{model_id}` — an explicit
@@ -649,12 +686,12 @@ Beyond tools, the server exposes MCP-native affordances:
 
 The `validate_model` tool checks for:
 
-- **Undefined variables** - References to variables that don't exist
+- **Undefined variables** - References in stock initial values, flows and auxiliaries
 - **Mass balance issues** - Stocks without flows, flows referencing non-existent stocks
 - **Missing connections** - Equations using variables without connectors (warning)
 - **Connector endpoint integrity** - Connectors pointing at missing variables (error)
 - **Orphan flows** - Flows not connected to any stock
-- **Circular dependencies** - Infinite loops in auxiliary calculations
+- **Circular dependencies** - Same-step dependency cycles involving flows or auxiliaries
 - **Module integrity** - Empty modules (warning) and modules referencing missing members (error)
 - **Units present** - A stock or flow missing units while others define them (warning)
 - **Units consistency** - A flow whose units don't read as `stock-units/time-unit`

@@ -7,9 +7,9 @@ live in focused modules.
 
 ## Dependency Boundaries
 
-The package has two unconditional runtime dependencies: `mcp>=2.0.0,<3` and
-`jsonschema>=4.20.0`. MCP 2.0.0 is the first stable SDK v2 release and supplies
-the dual-era server for MCP 2026-07-28 and supported legacy clients. JSON Schema
+The package has two unconditional runtime dependencies: `mcp>=2.2.0,<3` and
+`jsonschema>=4.20.0`. The minimum SDK version includes the 2.2.0 security
+fixes and supports both MCP 2026-07-28 and legacy stdio clients. JSON Schema
 validation is declared directly because Stella validates every successful
 structured tool result before returning it.
 
@@ -118,7 +118,7 @@ Modern model resources encode both identifiers as
 `stella://workspaces/{workspace_id}/models/{model_id}` and resolve through the
 store without ambient request state. Modern resource listing returns immutable
 templates because list requests carry no workspace argument; legacy stdio also
-lists models from its compatibility workspace. Resource reads use a
+lists models from its compatibility workspace. Resource reads and inspection tools use a
 non-mutating model lookup, so reading a named resource cannot change the
 workspace's current-model pointer.
 
