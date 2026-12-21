@@ -69,7 +69,7 @@ _ANNOTATION_FIELDS = (
     "idempotent_hint",
     "open_world_hint",
 )
-_TOOL_CATALOG_SHA256_0_14_1 = "2986ab3fda73da25f8ecfc76549e182e4dede10e56cb092c9a4f0993f9d61c16"
+_TOOL_CATALOG_SHA256_0_14_2 = "c83a42643350e70c379146af9598ae207f21c2d58a3a5cb95498dd039a3e8901"
 
 
 def test_tool_catalog_matches_0_14_snapshot():
@@ -92,7 +92,7 @@ def test_tool_catalog_matches_0_14_snapshot():
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
     assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14
-    assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256_0_14_1
+    assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256_0_14_2
 
 
 def test_modern_catalog_requires_workspace_only_for_stateful_tools():

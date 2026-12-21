@@ -1,12 +1,15 @@
 """Regression tests for model selection and destructive edit safety."""
 
 import asyncio
+import xml.etree.ElementTree as ET
 
 import pytest
+from jsonschema import Draft202012Validator
 from mcp.types import LATEST_PROTOCOL_VERSION
 
 from stella_mcp import server
 from stella_mcp.templates import save_user_template
+from stella_mcp.tool_schemas import build_tool_definitions
 from stella_mcp.xmile import StellaModel
 
 
@@ -54,6 +57,8 @@ def test_read_preserves_implicit_edit_target(call, tool):
 @pytest.mark.parametrize("bad", [
     {"ypts": "12"}, {"ypts": {"1": 0, "2": 0}}, {"ypts": [False, True]},
     {"xpts": [0, None]}, {"xpts": [0, 10**400]}, {"yscale": {"min": False, "max": 2}},
+    {"name": "  "}, {"name": 42}, {"name": "a\nb"}, {"xpts": None, "xscale": None},
+    {"xscale": {"min": 0, "max": 1}}, {"ypts": None},
 ])
 def test_bad_lookup_input_does_not_add_a_variable(call, bad):
     table = {"xpts": [0, 1], "ypts": [1, 2]} | bad
@@ -61,6 +66,60 @@ def test_bad_lookup_input_does_not_add_a_variable(call, bad):
     assert result.is_error
     assert result.structured_content["error"]["code"] == "invalid_input"
     assert not call("add_aux", name="Curve", equation="1").is_error
+
+
+@pytest.mark.parametrize("kind,group,domain,mode", [
+    ("aux", "auxiliaries", "<xpts>0,1</xpts>", "discrete"),
+    ("flow", "flows", '<xscale min="0" max="1"/>', "extrapolate"),
+])
+def test_edit_imported_lookup_keeps_identity_and_mode(call, tmp_path, kind, group, domain, mode):
+    path = tmp_path / "lookup.xmile"
+    path.write_text(f"""<xmile><model><variables>
+        <stock name="Water"><eqn>1</eqn></stock>
+        <{kind} name="Curve"><eqn>GRAPH(TIME)</eqn>
+          <gf name="Water" type="{mode}">{domain}
+            <yscale min="0" max="10"/><ypts>1,2</ypts>
+          </gf>
+        </{kind}>
+    </variables></model></xmile>""")
+    assert not call("read_model", filepath=str(path)).is_error
+    edit = f"update_{kind}"
+    schema = next(t.input_schema for t in build_tool_definitions() if t.name == edit)
+    validate = Draft202012Validator(schema["properties"]["graphical_function"]).validate
+
+    def snapshot():
+        variables = call("list_variables").structured_content["variables"]
+        return variables[group][0]["graphical_function"]
+
+    original = snapshot()
+    validate(original)
+    assert not call(edit, name="Curve", graphical_function=original).is_error
+    assert original["name"] == "Water" and original["type"] == mode
+    points = {"xpts": [0, 1], "ypts": [2, 3]}
+    assert not call(edit, name="Curve", graphical_function=points).is_error
+    assert snapshot() == original | points | {"xscale": None}
+    assert "ambiguous_identifier" in str(call("validate_model").structured_content)
+    assert call("get_model_xml", compat_mode="strict").is_error
+
+    renamed = points | {"name": 'Ramp "A"', "type": "continuous"}
+    assert not call(edit, name="Curve", graphical_function=renamed).is_error
+    xml = call("get_model_xml", compat_mode="strict").structured_content["xml"]
+    gf = ET.fromstring(xml).find(".//{*}gf")
+    assert gf.attrib == {"name": 'Ramp "A"', "type": "continuous"}
+    assert gf.find("{*}yscale").get("max") == "10"
+
+
+def test_nullable_lookup_snapshot_is_valid_tool_input(call):
+    table = {"xpts": [0, 1], "ypts": [1, 2]}
+    assert not call("add_aux", name="Curve", equation="GRAPH(TIME)", graphical_function=table).is_error
+    result = call("list_variables").structured_content
+    snapshot = result["variables"]["auxiliaries"][0]["graphical_function"]
+    schema = next(t.input_schema for t in build_tool_definitions() if t.name == "update_aux")
+    validator = Draft202012Validator(schema["properties"]["graphical_function"])
+    validator.validate(snapshot)
+    assert not validator.is_valid(snapshot | {"xscale": {"min": 0, "max": 1}})
+    assert not validator.is_valid(snapshot | {"xpts": None})
+    assert not call("update_aux", name="Curve", graphical_function=snapshot).is_error
 
 
 @pytest.mark.parametrize(

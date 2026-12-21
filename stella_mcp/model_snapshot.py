@@ -22,6 +22,7 @@ def graphical_function_to_dict(gf: GraphicalFunction | None) -> dict[str, Any] |
         "xpts": gf.xpts,
         "yscale": {"min": gf.yscale[0], "max": gf.yscale[1]} if gf.yscale else None,
         "type": gf.gf_type,
+        "name": gf.name,
     }
 
 
