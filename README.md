@@ -729,9 +729,12 @@ The `validate_model` tool checks for:
   as a constraint. For supported models, Stella files, previews, workspace
   resources and new templates mark only the stocks and flows that should
   be constrained. To keep the original XMILE defaults and overrides for
-  future edits, save a separate `.xmile` copy before reopening the Stella file.
-  For files with multiple models, permissive export retains shared defaults
-  and warns that Stella may interpret them differently.
+  future edits, save a separate `.xmile` copy before reopening the Stella file
+  or reloading a template. Templates store effective settings, not defaults
+  for future variables.
+  For files with multiple models, permissive export retains shared defaults.
+  If Stella would read a constraint differently, the warning names affected
+  variables in the first model. Additional models are preserved but not checked.
 - Compatible with **Stella Professional 1.9+** and **Stella Architect**
 - `permissive` import/export preserves supported content and the selected
   unsupported XML fragments where practical, while returning explicit warnings.

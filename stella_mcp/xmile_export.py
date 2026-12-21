@@ -263,10 +263,14 @@ def _stella_behavior(fragment: str) -> str:
     return ET.tostring(behavior, encoding="unicode")
 
 
-def _append_non_negative(lines: list[str], variable: Stock | Flow, for_stella: bool) -> None:
+def _needs_marker(variable: Stock | Flow, for_stella: bool) -> bool:
     # Stella treats any local tag (even "false") as true, and absence as false.
     default = False if for_stella else variable.inherited_non_negative
-    if variable.non_negative != default:
+    return variable.non_negative != default
+
+
+def _append_non_negative(lines: list[str], variable: Stock | Flow, for_stella: bool) -> None:
+    if _needs_marker(variable, for_stella):
         tag = "<non_negative/>" if variable.non_negative else "<non_negative>false</non_negative>"
         lines.append(f"\t\t\t\t{tag}")
 
@@ -315,10 +319,19 @@ def model_to_xml(
         )
         if for_stella and model.additional_model_xml:
             # The same file defaults can govern stocks in the unmodeled sections.
-            export_warnings.append(
-                "Preserving XMILE non-negative declarations across multiple models; "
-                "Stella may interpret these constraints differently."
-            )
+            affected = [
+                repr(variable.name)
+                for group in (model.stocks, model.flows)
+                for variable in group.values()
+                if _needs_marker(variable, for_stella=False) != _needs_marker(variable, for_stella=True)
+            ]
+            if affected:
+                export_warnings.insert(
+                    0,
+                    "Preserving XMILE declarations across multiple models. Stella may "
+                    "interpret non-negative settings differently in the first model for: "
+                    + ", ".join(affected) + ". Additional models are not checked.",
+                )
             for_stella = False
 
     for message in model.identifier_collisions():

@@ -359,6 +359,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             tags=arguments.get("tags"),
         )
         return success_result(
-            f"Saved model_id={model_id} as template '{info.name}' at {info.path}",
+            f"Saved model_id={model_id} as template '{info.name}' at {info.path}"
+            f"{compat_warning_suffix(model.last_export_warnings)}",
             {"template": template_info_to_dict(info)},
         )

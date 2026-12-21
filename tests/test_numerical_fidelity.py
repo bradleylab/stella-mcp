@@ -296,6 +296,42 @@ def test_stella_preserves_shared_defaults_for_unmodeled_content(tmp_path):
     assert any("non-negative" in warning for warning in model.last_export_warnings)
 
 
+@pytest.mark.parametrize("mode", ["conflict", "none", "local_true"])
+def test_multi_model_constraint_warning_reaches_mcp(tmp_path, monkeypatch, mode):
+    source = tmp_path / "multiple.xmile"
+    xml = OVERRIDE_XML.replace("</xmile>", '<model name="Other"/></xmile>')
+    conflict = mode == "conflict"
+    if not conflict:
+        xml = xml.replace("<behavior><non_negative/></behavior>", "")
+        marker = "<non_negative/>" if mode == "local_true" else ""
+        xml = xml.replace("<non_negative>false</non_negative>", marker)
+    source.write_text(xml)
+    monkeypatch.setattr(templates, "user_template_dir", lambda: tmp_path / "templates")
+    server._clear_session_store()
+
+    def call(tool, **args):
+        return asyncio.run(server.call_tool(tool, {"model_id": "multi", **args}))
+
+    assert not call("read_model", filepath=str(source)).is_error
+    path = tmp_path / "multiple.STMX"
+    assert call("save_model", filepath=str(path), compat_mode="strict").is_error
+    assert not path.exists()
+    saved = call("save_model", filepath=str(path))
+    preview = call("get_model_xml")
+    template = call("save_as_template", template_name="multi")
+    for result in (saved, preview, template):
+        assert not result.is_error
+        text = " ".join(item.text for item in result.content)
+        assert ("non-negative" in text) is conflict
+    for result in (saved, preview):
+        warnings = result.structured_content["compatibility_warnings"]
+        assert any("Additional top-level" in w for w in warnings)
+        if conflict:
+            assert all(name in warnings[0] for name in ("Water", "Change", "Level", "Drain"))
+        else:
+            assert not any("non-negative" in w for w in warnings)
+
+
 @pytest.mark.parametrize("global_default", [True, False])
 def test_explicit_false_survives_round_trip_and_matches_original_pysd(tmp_path, global_default):
     original = tmp_path / "original.stmx"
