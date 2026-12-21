@@ -77,7 +77,8 @@ def test_edit_imported_lookup_keeps_identity_and_mode(call, tmp_path, kind, grou
     path.write_text(f"""<xmile><model><variables>
         <stock name="Water"><eqn>1</eqn></stock>
         <{kind} name="Curve"><eqn>GRAPH(TIME)</eqn>
-          <gf name="Water" type="{mode}">{domain}
+          <gf name="Water" type="{mode}" xmlns:e="urn:test" e:label="note">{domain}
+            <e:info>extra</e:info>
             <yscale min="0" max="10"/><ypts>1,2</ypts>
           </gf>
         </{kind}>
@@ -105,13 +106,15 @@ def test_edit_imported_lookup_keeps_identity_and_mode(call, tmp_path, kind, grou
     assert not call(edit, name="Curve", graphical_function=renamed).is_error
     xml = call("get_model_xml", compat_mode="strict").structured_content["xml"]
     gf = ET.fromstring(xml).find(".//{*}gf")
-    assert gf.attrib == {"name": 'Ramp "A"', "type": "continuous"}
+    assert gf.attrib == {"name": 'Ramp "A"', "type": "continuous", "{urn:test}label": "note"}
+    assert gf.find("{urn:test}info").text == "extra"
     assert gf.find("{*}yscale").get("max") == "10"
 
 
 def test_nullable_lookup_snapshot_is_valid_tool_input(call):
     table = {"xpts": [0, 1], "ypts": [1, 2]}
-    assert not call("add_aux", name="Curve", equation="GRAPH(TIME)", graphical_function=table).is_error
+    assert not call("add_aux", name="Curve", equation="TIME").is_error
+    assert not call("update_aux", name="Curve", graphical_function=table).is_error
     result = call("list_variables").structured_content
     snapshot = result["variables"]["auxiliaries"][0]["graphical_function"]
     schema = next(t.input_schema for t in build_tool_definitions() if t.name == "update_aux")

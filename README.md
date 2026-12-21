@@ -745,7 +745,8 @@ The `validate_model` tool checks for:
   If Stella would read a constraint differently, the warning names affected
   variables in the first model. Additional models are preserved but not checked.
   In that case both model resource URI forms return an error directing you
-  to `get_model_xml` for the XML and its compatibility warnings.
+  to `get_model_xml` for a preview with warnings. If the preview is truncated,
+  use `save_model` with a new `.xmile` path for the complete file.
 - Compatible with **Stella Professional 1.9+** and **Stella Architect**
 - `permissive` import/export preserves supported content and the selected
   unsupported XML fragments where practical, while returning explicit warnings.

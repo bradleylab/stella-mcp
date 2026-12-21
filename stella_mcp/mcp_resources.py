@@ -91,7 +91,10 @@ def _model_resource(model: StellaModel) -> tuple[str, str]:
     if model.additional_model_xml:
         warning = stella_constraint_warning(model)
         if warning:
-            raise ModelResourceConflict(warning + " Use get_model_xml for XML with warnings.")
+            raise ModelResourceConflict(
+                warning + " Use get_model_xml for a preview with warnings, or save_model "
+                "with a new .xmile path for the complete file."
+            )
     # Export mutates layout state; a read must not rewrite the session diagram.
     return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
 

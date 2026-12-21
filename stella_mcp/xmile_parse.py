@@ -21,7 +21,12 @@ from .model_types import (
     xmile_name,
 )
 from .xmile_export import stella_constraint_warning
-from .xmile_features import UnsupportedModelFeatureError, detect_xmile_features, findall_children
+from .xmile_features import (
+    UnsupportedModelFeatureError,
+    detect_xmile_features,
+    find_child,
+    findall_children,
+)
 
 
 def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaModel:
@@ -48,9 +53,6 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     compat_warnings.extend(finding.message for finding in feature_report.preserved_only)
 
     isee = f"{{{ISEE_NS}}}"
-
-    def find_child(parent: ET.Element, tag: str) -> ET.Element | None:
-        return next((child for child in parent if xmile_name(child.tag) == tag), None)
 
     def collect_extra_attrs(elem: ET.Element, known_attr_names: set[str]) -> dict[str, str]:
         extras: dict[str, str] = {}
@@ -163,13 +165,17 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         except ValueError as exc:
             compat_issue(f"{context}: {exc}; ignoring invalid display yscale")
             yscale = None
+        lookup_name = elem.get("name")
+        if lookup_name is not None and not lookup_name.strip():
+            compat_issue(f"{context}: ignoring blank lookup name")
+            lookup_name = None
         gf = GraphicalFunction(
             ypts=ypts,
             xscale=scale(xscale_elem),
             xpts=xpts,
             yscale=yscale,
             gf_type=gf_type if gf_type else None,
-            name=elem.get("name"),
+            name=lookup_name,
             extra_attrs=collect_extra_attrs(elem, {"name", "type"}),
             extra_children_xml=collect_extra_children(elem, {"xpts", "xscale", "yscale", "ypts"}),
         )

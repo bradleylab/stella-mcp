@@ -338,7 +338,7 @@ def test_multi_model_constraint_warning_reaches_mcp(tmp_path, monkeypatch, mode)
 @pytest.mark.parametrize("modern", [False, True])
 @pytest.mark.parametrize("conflict", [False, True])
 def test_resource_cannot_hide_multi_model_constraint_warning(tmp_path, modern, conflict):
-    path = tmp_path / "multiple.xmile"
+    path = tmp_path / "multiple.stmx"
     xml = OVERRIDE_XML.replace("</xmile>", '<model name="Other"/></xmile>')
     if not conflict:
         xml = xml.replace("<behavior><non_negative/></behavior>", "")
@@ -352,7 +352,9 @@ def test_resource_cannot_hide_multi_model_constraint_warning(tmp_path, modern, c
         workspace = asyncio.run(server.call_tool("create_workspace", {})).structured_content
         args.update(workspace)
         uri = f"stella://workspaces/{workspace['workspace_id']}/models/multi"
-    assert not asyncio.run(server.call_tool("read_model", args, protocol_version=protocol)).is_error
+    loaded = asyncio.run(server.call_tool("read_model", args, protocol_version=protocol))
+    assert not loaded.is_error
+    assert ("non-negative" in loaded.content[0].text) is conflict
     request = server._on_read_resource(
         SimpleNamespace(protocol_version=protocol), ReadResourceRequestParams(uri=uri)
     )
@@ -556,12 +558,15 @@ def test_conflicting_declarations_are_not_silently_dropped(tmp_path, body):
 def test_foreign_namesakes_are_preserved_but_not_interpreted(tmp_path, mode):
     path = tmp_path / "extensions.xmile"
     path.write_text("""<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
-        xmlns:i="http://iseesystems.com/XMILE" xmlns:e="urn:other">
+        xmlns:i="http://iseesystems.com/XMILE" xmlns:e="urn:other"
+        xmlns:x="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0">
       <behavior><e:non_negative>false</e:non_negative><i:non_negative/></behavior>
       <model><variables>
         <stock name="Water" e:name="external"><eqn>1</eqn><e:non_negative/></stock>
         <aux name="Curve"><eqn>TIME</eqn><e:gf>note</e:gf>
-          <gf e:type="info"><e:xpts>note</e:xpts><xpts>0,1</xpts><ypts>2,3</ypts></gf>
+          <gf e:type="info" xml:lang="en" note="one" x:note="two">
+            <e:xpts>note</e:xpts><xpts>0,1</xpts><ypts>2,3</ypts>
+          </gf>
         </aux>
         <e:gf name="Other"/>
       </variables></model>
@@ -578,9 +583,38 @@ def test_foreign_namesakes_are_preserved_but_not_interpreted(tmp_path, mode):
         assert len(root.findall(".//{urn:other}gf")) == 2
         gf = root.find(".//{http://docs.oasis-open.org/xmile/ns/XMILE/v1.0}gf")
         assert gf.get("{urn:other}type") == "info"
+        assert gf.get("{http://www.w3.org/XML/1998/namespace}lang") == "en"
+        assert gf.get("note") == "one"
+        assert gf.get("{http://docs.oasis-open.org/xmile/ns/XMILE/v1.0}note") == "two"
         assert gf.find("{urn:other}xpts").text == "note"
         path.write_text(xml)
         assert parse_stmx(str(path), compat_mode=mode).auxs["Curve"].graphical_function.ypts == [4, 5]
+
+
+@pytest.mark.parametrize("name", ["", "  ", "&#9;"])
+def test_blank_lookup_name_is_recoverable_in_permissive_import(tmp_path, name):
+    path = tmp_path / "blank.xmile"
+    xml = _lookup_model().to_xml(auto_layout=False)
+    path.write_text(xml.replace("<gf>", f'<gf name="{name}">'))
+    with pytest.raises(ValueError, match="blank lookup name"):
+        parse_stmx(str(path), compat_mode="strict")
+    model = parse_stmx(str(path))
+    assert any("blank lookup name" in warning for warning in model.compatibility_warnings)
+    assert model.auxs["Curve"].graphical_function == _lookup_model().auxs["Curve"].graphical_function
+
+
+def test_xmile_precedence_matches_feature_detection(tmp_path):
+    path = tmp_path / "mixed.xmile"
+    xml = """<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
+        xmlns:i="http://iseesystems.com/XMILE">
+        <model><i:variables/><variables>
+          <stock name="Tank"><i:eqn>99</i:eqn><eqn>1</eqn></stock>
+        </variables></model></xmile>"""
+    path.write_text(xml)
+    assert parse_stmx(str(path), compat_mode="strict").stocks["Tank"].initial_value == "1"
+    path.write_text(xml.replace("</variables>", '<gf name="Ramp"/></variables>'))
+    with pytest.raises(ValueError, match="standalone_lookups"):
+        parse_stmx(str(path), compat_mode="strict")
 
 
 def test_standalone_tables_cannot_bypass_numerical_checks(tmp_path):

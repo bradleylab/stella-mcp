@@ -6,11 +6,22 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
 
-from .model_types import xmile_name
+from .model_types import ISEE_NS, XMILE_NS, xmile_name
+
+_PREFIXES = (f"{{{XMILE_NS}}}", f"{{{ISEE_NS}}}", "")
+
+
+def find_child(parent: ET.Element, name: str) -> ET.Element | None:
+    """Prefer standard XMILE fields over vendor-specific and bare fallbacks."""
+    for prefix in _PREFIXES:
+        node = parent.find(prefix + name)
+        if node is not None:
+            return node
+    return None
 
 
 def findall_children(parent: ET.Element, name: str) -> list[ET.Element]:
-    return [child for child in parent if xmile_name(child.tag) == name]
+    return [child for prefix in _PREFIXES for child in parent.findall(prefix + name)]
 
 
 def _truthy_flag(value: str | None) -> bool:

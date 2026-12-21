@@ -12,6 +12,8 @@ from .equation_parser import (
 )
 from .model_types import ISEE_NS, XMILE_NS, Flow, GraphicalFunction, Stock, xmile_name
 
+_XML_NS = "http://www.w3.org/XML/1998/namespace"
+
 # Stella accepts GRAPH(input), while XMILE stores only the input expression
 # when a graphical-function definition is present.
 _GRAPH_CALL = re.compile(r"^\s*GRAPH\s*\((.*)\)\s*$", re.IGNORECASE | re.DOTALL)
@@ -35,8 +37,10 @@ def _xml_attr_parts(attr_key: str) -> tuple[str | None, str]:
 def _xml_attr_name(self, attr_key: str) -> str:
     """Convert ElementTree attribute key to output-safe name."""
     namespace, local = self._xml_attr_parts(attr_key)
-    if namespace is None or namespace == XMILE_NS:
+    if namespace is None:
         return local
+    if namespace == _XML_NS:
+        return f"xml:{local}"
     if namespace == ISEE_NS:
         return f"isee:{local}"
     prefix = self._export_ns_prefix_by_uri.get(namespace)
@@ -77,7 +81,8 @@ def _build_export_ns_prefixes(self) -> dict[str, str]:
     for attrs in self._iter_all_extra_attrs():
         for raw_key in attrs:
             namespace, _ = self._xml_attr_parts(raw_key)
-            if namespace and namespace not in {XMILE_NS, ISEE_NS}:
+            # The default namespace does not apply to attributes.
+            if namespace and namespace not in {_XML_NS, ISEE_NS}:
                 uris.add(namespace)
     prefix_by_uri: dict[str, str] = {}
     for index, uri in enumerate(sorted(uris), start=1):
