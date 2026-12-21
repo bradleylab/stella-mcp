@@ -326,9 +326,10 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                         return value
         return None
 
+    # Defaults also govern variables added after importing an empty model.
+    model.stock_non_negative_default = inherited_default("stock")
+    model.flow_non_negative_default = inherited_default("flow")
     if variables is not None:
-        model.stock_non_negative_default = inherited_default("stock")
-        model.flow_non_negative_default = inherited_default("flow")
         stock_default = bool(model.stock_non_negative_default)
         flow_default = bool(model.flow_non_negative_default)
         # Parse stocks

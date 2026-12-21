@@ -439,7 +439,9 @@ class StellaModel:
                 groups.setdefault(key, []).append(variable.name)
                 gf = getattr(variable, "graphical_function", None)
                 if gf is not None and gf.name:
-                    groups.setdefault(self._normalize_name(gf.name).casefold(), []).append(gf.name)
+                    gf_key = self._normalize_name(gf.name).casefold()
+                    if gf_key != key:  # An inline table may carry its owner's name.
+                        groups.setdefault(gf_key, []).append(gf.name)
         messages = []
         for names in groups.values():
             if len(names) > 1:

@@ -115,6 +115,18 @@ def test_named_inline_lookup_retains_identity_and_detects_collisions(tmp_path):
         parse_stmx(str(path))
 
 
+@pytest.mark.parametrize("name", ["Curve", 'Table "A"'])
+def test_named_inline_lookup_with_distinct_owner_or_same_name(tmp_path, name):
+    model = _lookup_model()
+    model.auxs["Curve"].graphical_function.name = name
+    path = tmp_path / "named.stmx"
+    path.write_text(model.to_xml(auto_layout=False, compat_mode="strict"), encoding="utf-8")
+    restored = parse_stmx(str(path), compat_mode="strict")
+    assert restored.auxs["Curve"].graphical_function.name == name
+    pytest.importorskip("pysd")
+    assert _series(run_simulation(restored)) == {"Amount": [0, 0, 0]}
+
+
 def test_unrepresentable_even_spacing_refuses_simulation():
     pytest.importorskip("pysd")
     model = _lookup_model()
@@ -190,12 +202,19 @@ OVERRIDE_XML = """<?xml version="1.0" encoding="utf-8"?>
 </xmile>"""
 
 
-def test_explicit_false_survives_round_trip_and_matches_original_pysd(tmp_path):
+@pytest.mark.parametrize("global_default", [True, False])
+def test_explicit_false_survives_round_trip_and_matches_original_pysd(tmp_path, global_default):
     original = tmp_path / "original.stmx"
-    original.write_text(OVERRIDE_XML, encoding="utf-8")
+    xml = (
+        OVERRIDE_XML
+        if global_default
+        else OVERRIDE_XML.replace("<behavior><non_negative/></behavior>", "")
+    )
+    original.write_text(xml, encoding="utf-8")
     model = parse_stmx(str(original), compat_mode="strict")
     assert not model.stocks["Water"].non_negative and not model.flows["Change"].non_negative
-    assert model.stocks["Level"].non_negative and model.flows["Drain"].non_negative
+    assert model.stocks["Level"].non_negative is global_default
+    assert model.flows["Drain"].non_negative is global_default
     saved = tmp_path / "saved.stmx"
     xml = model.to_xml(auto_layout=False, compat_mode="strict")
     assert xml.count("<non_negative>false</non_negative>") == 2
@@ -276,14 +295,22 @@ def test_inherited_non_negative_actually_limits_negative_values(tmp_path):
     assert _series(run_simulation(model, include=list(expected))) == expected
 
 
-def test_false_on_a_new_variable_only_needs_a_tag_under_a_constraint(tmp_path):
+@pytest.mark.parametrize(
+    "source",
+    [
+        OVERRIDE_XML,
+        "<xmile><behavior><non_negative/></behavior><model/></xmile>",
+        "<xmile><model><behavior><non_negative/></behavior></model></xmile>",
+    ],
+)
+def test_false_on_a_new_variable_only_needs_a_tag_under_a_constraint(tmp_path, source):
     plain = StellaModel()
     plain.add_stock("Tank", "1", non_negative=False)
     plain.add_flow("Loss", "1", from_stock="Tank", non_negative=False)
     assert "<non_negative" not in plain.to_xml(auto_layout=False)
     path = tmp_path / "global.stmx"
-    path.write_text(OVERRIDE_XML, encoding="utf-8")
-    scoped = parse_stmx(str(path))
+    path.write_text(source, encoding="utf-8")
+    scoped = parse_stmx(str(path), compat_mode="strict")
     scoped.add_stock("Tank", "1", non_negative=False)
     scoped.add_flow("Loss", "1", from_stock="Tank", non_negative=False)
     path.write_text(scoped.to_xml(auto_layout=False), encoding="utf-8")
