@@ -56,6 +56,8 @@ class ModelValidator:
         """Run all validation checks and return errors/warnings."""
         self.errors = []
 
+        for message in self.model.identifier_collisions():
+            self.errors.append(ValidationError("error", "ambiguous_identifier", message))
         self._check_reserved_identifiers()
         self._check_undefined_variables()
         self._check_mass_balance()

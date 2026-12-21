@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from html import escape
 
 from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
 )
-from .model_types import ISEE_NS, XMILE_NS, GraphicalFunction
+from .model_types import ISEE_NS, XMILE_NS, Flow, GraphicalFunction, Stock
 
 # Stella accepts GRAPH(input), while XMILE stores only the input expression
 # when a graphical-function definition is present.
@@ -190,23 +191,88 @@ def _stella_connector_points(connector) -> tuple[tuple[float, float], ...]:
     return tuple(anchored)
 
 
+def _lookup_number(value: float) -> str:
+    """Shortest round-tripping decimal, keeping integer knots compact."""
+    return repr(float(value)).removesuffix(".0")
+
+
 def _format_point_list(self, points: list[float]) -> str:
     # XMILE defines point lists as comma-separated (the sep attribute can
     # override, but readers like Stella and PySD assume the spec default).
-    return ",".join(f"{p:g}" for p in points)
+    return ",".join(_lookup_number(p) for p in points)
 
 
 def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
+    gf.validate()  # Direct callers and mutable point lists can bypass the tool builder.
     attrs = f' type="{escape(gf.gf_type)}"' if gf.gf_type else ""
+    if gf.name is not None:
+        attrs += f' name="{escape(gf.name)}"'
     lines.append(f"\t\t\t\t<gf{attrs}>")
     if gf.xpts is not None:
         lines.append(f"\t\t\t\t\t<xpts>{self._format_point_list(gf.xpts)}</xpts>")
     elif gf.xscale is not None:
-        lines.append(f'\t\t\t\t\t<xscale min="{gf.xscale[0]:g}" max="{gf.xscale[1]:g}"/>')
+        low, high = map(_lookup_number, gf.xscale)
+        lines.append(f'\t\t\t\t\t<xscale min="{low}" max="{high}"/>')
     if gf.yscale is not None:
-        lines.append(f'\t\t\t\t\t<yscale min="{gf.yscale[0]:g}" max="{gf.yscale[1]:g}"/>')
+        low, high = map(_lookup_number, gf.yscale)
+        lines.append(f'\t\t\t\t\t<yscale min="{low}" max="{high}"/>')
     lines.append(f"\t\t\t\t\t<ypts>{self._format_point_list(gf.ypts)}</ypts>")
     lines.append("\t\t\t\t</gf>")
+
+
+def _remove_preserving_tail(parent: ET.Element, child: ET.Element) -> None:
+    """ElementTree stores the text following a child on that child."""
+    if child.tail:
+        index = list(parent).index(child)
+        if index:
+            previous = parent[index - 1]
+            previous.tail = (previous.tail or "") + child.tail
+        else:
+            parent.text = (parent.text or "") + child.tail
+    parent.remove(child)
+
+
+def _stella_behavior(fragment: str) -> str:
+    """Remove only the defaults now represented on individual stocks and flows."""
+    if "behavior" not in fragment or "non_negative" not in fragment:
+        return fragment
+    # A preserved fragment can include text after the closing element.
+    behavior = ET.fromstring(f"<scope>{fragment}</scope>")[0]
+
+    def matches(node: ET.Element, *names: str) -> bool:
+        namespace, name = _xml_attr_parts(node.tag)
+        return namespace in (None, XMILE_NS, ISEE_NS) and name in names
+
+    def empty(node: ET.Element) -> bool:
+        return not (len(node) or node.attrib or (node.text or "").strip())
+
+    if not matches(behavior, "behavior"):
+        return fragment
+    changed = False
+    for scope in [behavior, *(n for n in behavior if matches(n, "stock", "flow"))]:
+        for child in list(scope):
+            if matches(child, "non_negative"):
+                _remove_preserving_tail(scope, child)
+                changed = True
+                if scope is not behavior and empty(scope):
+                    _remove_preserving_tail(behavior, scope)
+    if not changed:
+        return fragment
+    if empty(behavior):
+        return escape(behavior.tail or "", quote=False)
+    return ET.tostring(behavior, encoding="unicode")
+
+
+def _needs_marker(variable: Stock | Flow, for_stella: bool) -> bool:
+    # Stella treats any local tag (even "false") as true, and absence as false.
+    default = False if for_stella else variable.inherited_non_negative
+    return variable.non_negative != default
+
+
+def _append_non_negative(lines: list[str], variable: Stock | Flow, for_stella: bool) -> None:
+    if _needs_marker(variable, for_stella):
+        tag = "<non_negative/>" if variable.non_negative else "<non_negative>false</non_negative>"
+        lines.append(f"\t\t\t\t{tag}")
 
 
 def gf_eqn_text(equation: str) -> str:
@@ -222,6 +288,7 @@ def model_to_xml(
     compat_mode: str = "permissive",
     *,
     include_views: bool = True,
+    for_stella: bool = False,
 ) -> str:
     """Generate XMILE XML string for the model.
 
@@ -232,6 +299,7 @@ def model_to_xml(
         compat_mode: "permissive" emits best-effort XML and records warnings;
             "strict" raises on compatibility issues.
         include_views: Omit diagram computation and views for simulation if False.
+        for_stella: Encode effective non-negative constraints as local markers.
     """
     mode = model._validate_compat_mode(compat_mode)
     export_warnings: list[str] = []
@@ -249,6 +317,25 @@ def model_to_xml(
         export_warnings.extend(
             finding.message for finding in model.xmile_feature_report.preserved_only
         )
+        if for_stella and model.additional_model_xml:
+            # The same file defaults can govern stocks in the unmodeled sections.
+            affected = [
+                repr(variable.name)
+                for group in (model.stocks, model.flows)
+                for variable in group.values()
+                if _needs_marker(variable, for_stella=False) != _needs_marker(variable, for_stella=True)
+            ]
+            if affected:
+                export_warnings.insert(
+                    0,
+                    "Preserving XMILE declarations across multiple models. Stella may "
+                    "interpret non-negative settings differently in the first model for: "
+                    + ", ".join(affected) + ". Additional models are not checked.",
+                )
+            for_stella = False
+
+    for message in model.identifier_collisions():
+        compat_issue(message)
 
     reserved_identifiers = find_stella_reserved_identifiers(
         [
@@ -385,6 +472,8 @@ def model_to_xml(
         )
 
     for fragment in model.root_extra_children_xml:
+        if for_stella:
+            fragment = _stella_behavior(fragment)
         model._append_xml_fragment(lines, fragment, "\t")
 
     # Model
@@ -405,8 +494,7 @@ def model_to_xml(
             lines.append(f"\t\t\t\t<inflow>{escape(inflow)}</inflow>")
         for outflow in stock.outflows:
             lines.append(f"\t\t\t\t<outflow>{escape(outflow)}</outflow>")
-        if stock.non_negative:
-            lines.append("\t\t\t\t<non_negative/>")
+        _append_non_negative(lines, stock, for_stella)
         if stock.units:
             lines.append(f"\t\t\t\t<units>{escape(stock.units)}</units>")
         for fragment in stock.extra_children_xml:
@@ -427,8 +515,7 @@ def model_to_xml(
             model._add_graphical_function_str(lines, flow.graphical_function)
         else:
             lines.append(f"\t\t\t\t<eqn>{escape(flow.equation)}</eqn>")
-        if flow.non_negative:
-            lines.append("\t\t\t\t<non_negative/>")
+        _append_non_negative(lines, flow, for_stella)
         if flow.units:
             lines.append(f"\t\t\t\t<units>{escape(flow.units)}</units>")
         for fragment in flow.extra_children_xml:
@@ -479,6 +566,8 @@ def model_to_xml(
     if include_views:
         _append_views(model, lines)
     for fragment in model.model_extra_children_xml:
+        if for_stella:
+            fragment = _stella_behavior(fragment)
         model._append_xml_fragment(lines, fragment, "\t\t")
     lines.append("\t</model>")
     for fragment in model.additional_model_xml:

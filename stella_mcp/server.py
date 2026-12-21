@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import math
 from collections.abc import Callable
 from typing import Any
 
@@ -121,50 +120,36 @@ def _get_model_for_read(model_id: str | None = None) -> tuple[str, StellaModel]:
     return model_id, _workspace_store.lookup(_active_workspace_id(), model_id)
 
 
-def _validate_scale(name: str, data: dict[str, Any]) -> tuple[float, float]:
-    if "min" not in data or "max" not in data:
-        raise ValueError(f"{name} requires both min and max")
-    min_val = float(data["min"])
-    max_val = float(data["max"])
-    if not (math.isfinite(min_val) and math.isfinite(max_val)):
-        raise ValueError(f"{name} values must be finite numbers")
-    if min_val >= max_val:
-        raise ValueError(f"{name} must satisfy min < max")
-    return min_val, max_val
+def _lookup_value(name: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"graphical_function {name} requires numeric values")
+    try:
+        return float(value)
+    except OverflowError as exc:
+        raise ValueError(f"graphical_function {name} exceeds the numeric range") from exc
 
 
 def build_graphical_function(data: dict | None) -> GraphicalFunction | None:
     """Build a GraphicalFunction from tool input."""
-    if not data:
+    if data is None:
         return None
 
-    ypts_raw = data.get("ypts")
-    if not ypts_raw:
-        raise ValueError("graphical_function requires non-empty ypts")
-    ypts = [float(val) for val in ypts_raw]
-    if len(ypts) < 2:
-        raise ValueError("graphical_function requires at least 2 ypts")
-    if not all(math.isfinite(val) for val in ypts):
-        raise ValueError("graphical_function ypts must be finite numbers")
+    if not isinstance(data, dict):
+        raise ValueError("graphical_function must be an object")
 
-    xscale = data.get("xscale")
-    xpts = data.get("xpts")
-    if (xscale is None) == (xpts is None):
-        raise ValueError("graphical_function requires exactly one of xscale or xpts")
+    def points(name: str) -> list[float]:
+        raw = data.get(name)
+        if not isinstance(raw, list):
+            raise ValueError(f"graphical_function {name} must be an array")
+        return [_lookup_value(name, v) for v in raw]
 
-    parsed_xscale = _validate_scale("xscale", xscale) if xscale is not None else None
-    parsed_xpts = None
-    if xpts is not None:
-        parsed_xpts = [float(val) for val in xpts]
-        if len(parsed_xpts) < 2:
-            raise ValueError("graphical_function requires at least 2 xpts")
-        if len(parsed_xpts) != len(ypts):
-            raise ValueError("graphical_function xpts and ypts must have the same length")
-        if not all(math.isfinite(val) for val in parsed_xpts):
-            raise ValueError("graphical_function xpts must be finite numbers")
-
-    yscale = data.get("yscale")
-    parsed_yscale = _validate_scale("yscale", yscale) if yscale is not None else None
+    def scale(name: str) -> tuple[float, float] | None:
+        if name not in data:
+            return None
+        raw = data[name]
+        if not isinstance(raw, dict) or "min" not in raw or "max" not in raw:
+            raise ValueError(f"{name} requires both min and max")
+        return _lookup_value(name, raw["min"]), _lookup_value(name, raw["max"])
 
     gf_type = data.get("type")
     if gf_type is not None:
@@ -172,13 +157,15 @@ def build_graphical_function(data: dict | None) -> GraphicalFunction | None:
         if gf_type not in _GF_TYPES:
             raise ValueError(f"graphical_function type must be one of {sorted(_GF_TYPES)}")
 
-    return GraphicalFunction(
-        ypts=ypts,
-        xscale=parsed_xscale,
-        xpts=parsed_xpts,
-        yscale=parsed_yscale,
+    gf = GraphicalFunction(
+        ypts=points("ypts"),
+        xscale=scale("xscale"),
+        xpts=points("xpts") if "xpts" in data else None,
+        yscale=scale("yscale"),
         gf_type=gf_type,
     )
+    gf.validate()
+    return gf
 
 
 def _error_result(

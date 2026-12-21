@@ -109,7 +109,7 @@ def read_resource_content(
             raise ValueError(f"Unknown model resource '{model_id}'")
         # Export mutates layout state, so render from a copy — a resource
         # read must not rewrite the session model's diagram.
-        return copy.deepcopy(model).to_xml(compat_mode="permissive"), "application/xml"
+        return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
     if uri.startswith(_WORKSPACE_SCHEME):
         if workspace_store is None:
             raise ValueError("Workspace model resources require an explicit workspace store")
@@ -119,7 +119,7 @@ def read_resource_content(
         workspace_id = unquote(path[0])
         model_id = unquote(path[2])
         model = workspace_store.lookup(workspace_id, model_id)
-        return copy.deepcopy(model).to_xml(compat_mode="permissive"), "application/xml"
+        return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
     raise ValueError(f"Unsupported resource URI '{uri}'")
 
 

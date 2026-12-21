@@ -51,6 +51,18 @@ def test_read_preserves_implicit_edit_target(call, tool):
     assert call("list_variables").structured_content["model_id"] == "a"
 
 
+@pytest.mark.parametrize("bad", [
+    {"ypts": "12"}, {"ypts": {"1": 0, "2": 0}}, {"ypts": [False, True]},
+    {"xpts": [0, None]}, {"xpts": [0, 10**400]}, {"yscale": {"min": False, "max": 2}},
+])
+def test_bad_lookup_input_does_not_add_a_variable(call, bad):
+    table = {"xpts": [0, 1], "ypts": [1, 2]} | bad
+    result = call("add_aux", name="Curve", equation="GRAPH(TIME)", graphical_function=table)
+    assert result.is_error
+    assert result.structured_content["error"]["code"] == "invalid_input"
+    assert not call("add_aux", name="Curve", equation="1").is_error
+
+
 @pytest.mark.parametrize(
     "tool, args",
     [

@@ -44,6 +44,9 @@ class StellaModel:
         self.stocks: dict[str, Stock] = {}
         self.flows: dict[str, Flow] = {}
         self.auxs: dict[str, Aux] = {}
+        # None: no behavior declaration in either scope.
+        self.stock_non_negative_default: bool | None = None
+        self.flow_non_negative_default: bool | None = None
         self.modules: dict[str, Module] = {}
         self.connectors: list[Connector] = []
         self._connector_uid = 0
@@ -216,6 +219,7 @@ class StellaModel:
             inflows=[self._normalize_name(f) for f in (inflows or [])],
             outflows=[self._normalize_name(f) for f in (outflows or [])],
             non_negative=non_negative,
+            inherited_non_negative=None if self.stock_non_negative_default else False,
             x=x,
             y=y,
             position_source="user" if x is not None or y is not None else "auto",
@@ -251,6 +255,7 @@ class StellaModel:
             from_stock=from_key,
             to_stock=to_key,
             non_negative=non_negative,
+            inherited_non_negative=None if self.flow_non_negative_default else False,
             x=x,
             y=y,
             position_source="user" if x is not None or y is not None else "auto",
@@ -424,6 +429,28 @@ class StellaModel:
             connector.points_locked = bool(points_locked)
 
         return connector
+
+    def identifier_collisions(self) -> list[str]:
+        """Report ambiguous XMILE names without merging editable variables."""
+        groups: dict[str, list[str]] = {}
+        for variables in (self.stocks, self.flows, self.auxs):
+            for variable in variables.values():
+                key = self._normalize_name(variable.name).casefold()
+                groups.setdefault(key, []).append(variable.name)
+                gf = getattr(variable, "graphical_function", None)
+                if gf is not None and gf.name:
+                    gf_key = self._normalize_name(gf.name).casefold()
+                    if gf_key != key:  # An inline table may carry its owner's name.
+                        groups.setdefault(gf_key, []).append(gf.name)
+        messages = []
+        for names in groups.values():
+            if len(names) > 1:
+                labels = ", ".join(repr(name) for name in sorted(names))
+                messages.append(
+                    f"Ambiguous variable names {labels}: XMILE identifiers are case-insensitive. "
+                    "Rename the variables to distinct names and verify their references."
+                )
+        return messages
 
     def _has_variable(self, name: str) -> bool:
         """Check if a normalized variable name exists in the model."""
@@ -658,6 +685,7 @@ class StellaModel:
             stock.units = str(units)
         if non_negative is not None:
             stock.non_negative = bool(non_negative)
+            stock.inherited_non_negative = None if self.stock_non_negative_default else False
         if x is not None:
             stock.x = float(x)
         if y is not None:
@@ -687,6 +715,7 @@ class StellaModel:
             flow.units = str(units)
         if non_negative is not None:
             flow.non_negative = bool(non_negative)
+            flow.inherited_non_negative = None if self.flow_non_negative_default else False
         if x is not None:
             flow.x = float(x)
         if y is not None:
@@ -1026,13 +1055,16 @@ class StellaModel:
         auto_layout: bool = True,
         resolve_layout_violations: bool = False,
         compat_mode: str = "permissive",
+        *,
+        for_stella: bool = False,
     ) -> str:
-        """Generate XMILE XML string for the model."""
+        """Generate XMILE, optionally resolving constraints for Stella .stmx files."""
         return xmile_export.model_to_xml(
             self,
             auto_layout=auto_layout,
             resolve_layout_violations=resolve_layout_violations,
             compat_mode=compat_mode,
+            for_stella=for_stella,
         )
 
     def _add_view_styles_str(self, lines: list[str]):

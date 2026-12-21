@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.14.2] - 2026-12-20
+
+**Rerun affected analyses from original models.** Check graphical functions,
+variables that differ only by case, and stocks or flows that override
+non-negative defaults. Earlier exports may already have lost digits or
+changed a setting. Upgrading cannot reconstruct those values.
+
+### Fixed
+
+- Preserve lookup points and scale limits through XML, template saves and
+  simulation. Reject malformed tables and non-increasing knots instead of
+  silently changing a curve. Standalone lookups are preserved in permissive
+  mode but cannot be simulated or exported in strict mode.
+- Report ambiguous case variants by name. Keep them editable in permissive
+  mode, but block strict import, strict export and PySD analyses until repaired.
+- Apply inherited non-negative settings and local overrides to stocks and
+  flows in simulations and Stella exports. Use `.stmx` for Stella or
+  `.xmile` to preserve the declarations for further editing.
+
 ## [0.14.1] - 2026-12-20
 
 **Rerun affected analyses.** In earlier versions, a parameter set in one
@@ -462,7 +481,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...HEAD
+[0.14.2]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/bradleylab/stella-mcp/compare/v0.12.0...v0.14.0
 [0.12.0]: https://github.com/bradleylab/stella-mcp/compare/v0.11.0...v0.12.0

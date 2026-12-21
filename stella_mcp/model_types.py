@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal
 
 XMILE_NS = "http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
@@ -16,6 +18,15 @@ DEFAULT_VIEW_FONT_POINTS = 9.0
 
 LabelSide = Literal["top", "bottom", "left", "right"]
 PositionSource = Literal["user", "auto"]
+
+
+def _finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 @dataclass
@@ -38,6 +49,8 @@ class Stock:
     extra_attrs: dict[str, str] = field(default_factory=dict)
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
+    # None means an explicit local setting, otherwise record the inherited value.
+    inherited_non_negative: bool | None = None
 
 
 @dataclass
@@ -49,6 +62,43 @@ class GraphicalFunction:
     xpts: list[float] | None = None
     yscale: tuple[float, float] | None = None
     gf_type: str | None = None
+    name: str | None = None
+
+    def validate(self) -> None:
+        """Validate a lookup with one unambiguous domain (XMILE §4.1.3)."""
+        if self.gf_type not in (None, "continuous", "discrete", "extrapolate"):
+            raise ValueError(f"Unknown graphical function type: {self.gf_type!r}")
+        if (self.xscale is None) == (self.xpts is None):
+            raise ValueError("graphical_function requires exactly one of xscale or xpts")
+        for name, points in (("ypts", self.ypts), ("xpts", self.xpts)):
+            if name == "xpts" and points is None:
+                continue
+            if not isinstance(points, (list, tuple)) or len(points) < 2:
+                raise ValueError(f"graphical_function requires at least 2 {name}")
+            if not all(_finite_number(p) for p in points):
+                raise ValueError(f"graphical_function {name} must be finite numbers")
+        if self.xpts is not None:
+            if len(self.xpts) != len(self.ypts):
+                raise ValueError("graphical_function xpts and ypts must have the same length")
+            if any(float(a) >= float(b) for a, b in pairwise(self.xpts)):
+                raise ValueError(
+                    "graphical_function xpts must be strictly increasing. "
+                    "Restore the original <xpts> values in a copy of the file; "
+                    "older exports may have rounded distinct points together."
+                )
+        for name, scale in (("xscale", self.xscale), ("yscale", self.yscale)):
+            if scale is None:
+                continue
+            self.validate_scale(name, scale)
+
+    @staticmethod
+    def validate_scale(name: str, scale: tuple[float, float]) -> None:
+        if not isinstance(scale, (list, tuple)) or len(scale) != 2 or not all(
+            _finite_number(v) for v in scale
+        ):
+            raise ValueError(f"{name} requires two finite numbers")
+        if float(scale[0]) >= float(scale[1]):
+            raise ValueError(f"{name} must satisfy min < max")
 
 
 @dataclass
@@ -72,6 +122,7 @@ class Flow:
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
     view_extra_children_xml: list[str] = field(default_factory=list)
+    inherited_non_negative: bool | None = None
 
 
 @dataclass

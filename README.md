@@ -422,6 +422,13 @@ Preview XML in permissive mode (default) and return compatibility warnings when 
 {"name":"get_model_xml","arguments":{"model_id":"imported","compat_mode":"permissive"}}
 ```
 
+For graphical functions, supply either an evenly spaced `xscale` or strictly
+increasing `xpts` with one x value per y value. Use at least two finite points.
+Missing or unordered points, duplicate tables and conflicting x domains
+are rejected even on permissive import: dropping a table would change the
+equation. An invalid display-only `yscale` is omitted with a warning on
+permissive import. Strict import rejects it.
+
 Valid graphical function payload:
 
 ```json
@@ -512,6 +519,17 @@ The diagram below is the built-in `sir` template rendered by `render_diagram`
 
 ## Simulation
 
+**Upgrading to 0.14.2:** Reopen the original model if it used precise lookup
+points, variables differing only by case, or explicit `non_negative` overrides.
+Check the curves and stock and flow settings against that source. An older
+export may already have rounded a value or enabled an unwanted constraint.
+If you only have an older export with repeated x values, work on a copy.
+Restore the affected `<xpts>` from a trusted table, keeping each point paired
+with its original `<ypts>` value. Lost digits cannot be inferred from the file.
+For ambiguous names like `K` and `k`, open in permissive mode, rename one to a
+distinct name and check its equation references. Validate, save a new copy,
+and rerun affected simulations, comparisons, sweeps and calibrations.
+
 The `simulate` tool runs the current model and returns downsampled time
 series plus per-variable summaries (initial/final/min/max), closing the
 build→verify loop without opening Stella. It requires the optional
@@ -531,10 +549,13 @@ Notes and caveats:
   with Euler and the response carries a warning. Every PySD-backed response
   identifies the installed PySD version, actual method, declared method,
   unsupported-feature preflight, and warnings.
-- Arrays, compositional module instances, and additional top-level models are
+- Standalone lookup tables, arrays, compositional module instances and additional top-level models are
   preserved-only in 0.14. They fail before PySD with a structured
   `unsupported_model_feature` error rather than being silently scalarized or
   flattened.
+- For numerical comparisons, use continuous inline lookups. PySD may interpolate
+  a discrete table linearly or clamp extrapolated values. Check those results
+  in Stella.
 - PySD and Stella do not have identical output semantics in every supported
   scalar case. In the retained Lotka-Volterra fixture, Stella caps an outflow
   to enforce a non-negative stock while PySD reports the uncapped flow equation.
@@ -703,13 +724,25 @@ The `validate_model` tool checks for:
 ## XMILE Compatibility
 
 - Output files use the [XMILE standard](https://docs.oasis-open.org/xmile/xmile/v1.0/xmile-v1.0.html)
+- Use `save_model` with a `.stmx` path (or no extension) for Stella.
+  Stella Professional 4.4.1 treats even `<non_negative>false</non_negative>`
+  as a constraint. For supported models, Stella files, previews, workspace
+  resources and new templates mark only the stocks and flows that should
+  be constrained. To keep the original XMILE defaults and overrides for
+  future edits, save a separate `.xmile` copy before reopening the Stella file
+  or reloading a template. Templates store effective settings, not defaults
+  for future variables.
+  For files with multiple models, permissive export retains shared defaults.
+  If Stella would read a constraint differently, the warning names affected
+  variables in the first model. Additional models are preserved but not checked.
 - Compatible with **Stella Professional 1.9+** and **Stella Architect**
 - `permissive` import/export preserves supported content and the selected
   unsupported XML fragments where practical, while returning explicit warnings.
   Editing supported variables does not guarantee references inside preserved-only
   fragments are updated.
-- `strict` import/export rejects arrays, compositional module instances,
-  additional top-level models, and confirmed Stella/XMILE reserved identifiers.
+- `strict` import/export rejects standalone lookup tables, arrays, compositional
+  module instances, additional top-level models, ambiguous case variants and
+  confirmed Stella/XMILE reserved identifiers.
   Arrays and nested models are not implemented features in 0.14.
 - Reserved names such as `beta` and `gamma` are preserved with warnings in
   permissive mode and rejected in strict mode. The built-in SIR template uses
