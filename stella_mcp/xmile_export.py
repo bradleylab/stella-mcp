@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from html import escape
 
 from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
 )
-from .model_types import ISEE_NS, XMILE_NS, GraphicalFunction
+from .model_types import ISEE_NS, XMILE_NS, Flow, GraphicalFunction, Stock
 
 # Stella accepts GRAPH(input), while XMILE stores only the input expression
 # when a graphical-function definition is present.
@@ -219,9 +220,52 @@ def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
     lines.append("\t\t\t\t</gf>")
 
 
-def _append_non_negative(lines: list[str], value: bool, inherited: bool | None) -> None:
-    if value != inherited:
-        tag = "<non_negative/>" if value else "<non_negative>false</non_negative>"
+def _remove_preserving_tail(parent: ET.Element, child: ET.Element) -> None:
+    """ElementTree stores the text following a child on that child."""
+    if child.tail:
+        index = list(parent).index(child)
+        if index:
+            previous = parent[index - 1]
+            previous.tail = (previous.tail or "") + child.tail
+        else:
+            parent.text = (parent.text or "") + child.tail
+    parent.remove(child)
+
+
+def _stella_behavior(fragment: str) -> str:
+    """Remove only the defaults now represented on individual stocks and flows."""
+    if "behavior" not in fragment or "non_negative" not in fragment:
+        return fragment
+    # A preserved fragment can include text after the closing element.
+    behavior = ET.fromstring(f"<scope>{fragment}</scope>")[0]
+
+    def matches(node: ET.Element, *names: str) -> bool:
+        namespace, name = _xml_attr_parts(node.tag)
+        return namespace in (None, XMILE_NS, ISEE_NS) and name in names
+
+    def empty(node: ET.Element) -> bool:
+        return not (len(node) or node.attrib or (node.text or "").strip())
+
+    if not matches(behavior, "behavior"):
+        return fragment
+    changed = False
+    for scope in [behavior, *(n for n in behavior if matches(n, "stock", "flow"))]:
+        for child in list(scope):
+            if matches(child, "non_negative"):
+                _remove_preserving_tail(scope, child)
+                changed = True
+                if scope is not behavior and empty(scope):
+                    _remove_preserving_tail(behavior, scope)
+    if not changed:
+        return fragment
+    return (behavior.tail or "") if empty(behavior) else ET.tostring(behavior, encoding="unicode")
+
+
+def _append_non_negative(lines: list[str], variable: Stock | Flow, for_stella: bool) -> None:
+    # Stella treats any local tag (even "false") as true, and absence as false.
+    default = False if for_stella else variable.inherited_non_negative
+    if variable.non_negative != default:
+        tag = "<non_negative/>" if variable.non_negative else "<non_negative>false</non_negative>"
         lines.append(f"\t\t\t\t{tag}")
 
 
@@ -238,6 +282,7 @@ def model_to_xml(
     compat_mode: str = "permissive",
     *,
     include_views: bool = True,
+    for_stella: bool = False,
 ) -> str:
     """Generate XMILE XML string for the model.
 
@@ -248,6 +293,7 @@ def model_to_xml(
         compat_mode: "permissive" emits best-effort XML and records warnings;
             "strict" raises on compatibility issues.
         include_views: Omit diagram computation and views for simulation if False.
+        for_stella: Encode effective non-negative constraints as local markers.
     """
     mode = model._validate_compat_mode(compat_mode)
     export_warnings: list[str] = []
@@ -265,6 +311,13 @@ def model_to_xml(
         export_warnings.extend(
             finding.message for finding in model.xmile_feature_report.preserved_only
         )
+        if for_stella and model.additional_model_xml:
+            # The same file defaults can govern stocks in the unmodeled sections.
+            export_warnings.append(
+                "Preserving XMILE non-negative declarations across multiple models; "
+                "Stella may interpret these constraints differently."
+            )
+            for_stella = False
 
     for message in model.identifier_collisions():
         compat_issue(message)
@@ -404,6 +457,8 @@ def model_to_xml(
         )
 
     for fragment in model.root_extra_children_xml:
+        if for_stella:
+            fragment = _stella_behavior(fragment)
         model._append_xml_fragment(lines, fragment, "\t")
 
     # Model
@@ -424,7 +479,7 @@ def model_to_xml(
             lines.append(f"\t\t\t\t<inflow>{escape(inflow)}</inflow>")
         for outflow in stock.outflows:
             lines.append(f"\t\t\t\t<outflow>{escape(outflow)}</outflow>")
-        _append_non_negative(lines, stock.non_negative, stock.inherited_non_negative)
+        _append_non_negative(lines, stock, for_stella)
         if stock.units:
             lines.append(f"\t\t\t\t<units>{escape(stock.units)}</units>")
         for fragment in stock.extra_children_xml:
@@ -445,7 +500,7 @@ def model_to_xml(
             model._add_graphical_function_str(lines, flow.graphical_function)
         else:
             lines.append(f"\t\t\t\t<eqn>{escape(flow.equation)}</eqn>")
-        _append_non_negative(lines, flow.non_negative, flow.inherited_non_negative)
+        _append_non_negative(lines, flow, for_stella)
         if flow.units:
             lines.append(f"\t\t\t\t<units>{escape(flow.units)}</units>")
         for fragment in flow.extra_children_xml:
@@ -496,6 +551,8 @@ def model_to_xml(
     if include_views:
         _append_views(model, lines)
     for fragment in model.model_extra_children_xml:
+        if for_stella:
+            fragment = _stella_behavior(fragment)
         model._append_xml_fragment(lines, fragment, "\t\t")
     lines.append("\t</model>")
     for fragment in model.additional_model_xml:

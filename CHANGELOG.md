@@ -22,8 +22,9 @@ changed a setting. Upgrading cannot reconstruct those values.
   mode but cannot be simulated or exported in strict mode.
 - Report ambiguous case variants by name. Keep them editable in permissive
   mode, but block strict import, strict export and PySD analyses until repaired.
-- Preserve explicit false settings and inherited non-negative behavior on
-  stocks and flows. Apply the effective values to the simulation copy.
+- Apply inherited non-negative settings and local overrides to stocks and
+  flows in simulations and Stella exports. Use `.stmx` for Stella or
+  `.xmile` to preserve the declarations for further editing.
 
 ## [0.14.1] - 2026-12-20
 

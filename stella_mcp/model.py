@@ -1055,13 +1055,16 @@ class StellaModel:
         auto_layout: bool = True,
         resolve_layout_violations: bool = False,
         compat_mode: str = "permissive",
+        *,
+        for_stella: bool = False,
     ) -> str:
-        """Generate XMILE XML string for the model."""
+        """Generate XMILE, optionally resolving constraints for Stella .stmx files."""
         return xmile_export.model_to_xml(
             self,
             auto_layout=auto_layout,
             resolve_layout_violations=resolve_layout_violations,
             compat_mode=compat_mode,
+            for_stella=for_stella,
         )
 
     def _add_view_styles_str(self, lines: list[str]):

@@ -1,10 +1,11 @@
 """Regression controls for numerical fidelity through XMILE and PySD."""
 
+import asyncio
 import xml.etree.ElementTree as ET
 
 import pytest
 
-from stella_mcp import templates
+from stella_mcp import server, templates
 from stella_mcp.analysis import compare_scenarios, sensitivity_analysis
 from stella_mcp.calibrate import calibrate
 from stella_mcp.server import build_graphical_function
@@ -202,6 +203,90 @@ OVERRIDE_XML = """<?xml version="1.0" encoding="utf-8"?>
 </xmile>"""
 
 
+@pytest.mark.parametrize("override", [True, False])
+def test_stella_exports_use_local_markers_without_changing_xmile(tmp_path, monkeypatch, override):
+    source = tmp_path / "source.xmile"
+    xml = OVERRIDE_XML if override else OVERRIDE_XML.replace("<non_negative>false</non_negative>", "")
+    source.write_text(xml, encoding="utf-8")
+    monkeypatch.setattr(templates, "user_template_dir", lambda: tmp_path / "templates")
+    server._clear_session_store()
+
+    def call(tool, **args):
+        result = asyncio.run(server.call_tool(tool, {"model_id": "probe", **args}))
+        assert not result.is_error, result.content
+        return result.structured_content
+
+    call("read_model", filepath=str(source), compat_mode="strict")
+    preview = call("get_model_xml")["xml"]
+    resource = asyncio.run(server.read_resource("stella://models/probe"))[0].text
+    saved = call("save_model", filepath=str(tmp_path / "probe"), compat_mode="strict")
+    call("save_as_template", template_name="probe")
+    template = templates.resolve_template("probe").path
+    expected = {"Level", "Drain"} if override else {"Level", "Drain", "Water", "Change"}
+    for root in (
+        ET.parse(saved["filepath"]).getroot(),
+        ET.fromstring(preview),
+        ET.fromstring(resource),
+        ET.parse(template).getroot(),
+    ):
+        # Stella 4.4.1 tests presence, not the text of a local non_negative.
+        assert root.find(".//{*}behavior/{*}non_negative") is None
+        variables = root.find("{*}model/{*}variables")
+        assert {v.get("name") for v in variables if v.find("{*}non_negative") is not None} == expected
+        assert all(not n.text for n in variables.findall("*/{*}non_negative"))
+
+    raw = tmp_path / "roundtrip.xmile"
+    call("save_model", filepath=str(raw))
+    assert ET.parse(raw).find("{*}behavior/{*}non_negative") is not None
+    count = raw.read_text(encoding="utf-8").count("<non_negative>false</non_negative>")
+    assert count == (2 if override else 0)
+
+
+def test_stella_preserves_unrelated_behavior_and_xmile_defaults(tmp_path):
+    source = tmp_path / "scoped.xmile"
+    xml = OVERRIDE_XML.replace("<non_negative>false</non_negative>", "")
+    xml = xml.replace("<model>", """<model>
+        <behavior xmlns:ext="urn:extra">
+          <flow><non_negative>false</non_negative><ext:mode>fast</ext:mode></flow>
+          <ext:stock><ext:non_negative/></ext:stock>
+        </behavior>""")
+    source.write_text(xml, encoding="utf-8")
+    model = parse_stmx(str(source), compat_mode="strict")
+    before = model.to_xml(auto_layout=False)
+    saved = tmp_path / "scoped.stmx"
+    saved.write_text(model.to_xml(auto_layout=False, for_stella=True), encoding="utf-8")
+    root = ET.parse(saved)
+    assert root.find("{*}behavior") is None
+    assert root.findtext("{*}model/{*}behavior/{*}flow/{urn:extra}mode") == "fast"
+    assert root.find(".//{urn:extra}stock/{urn:extra}non_negative") is not None
+    restored = parse_stmx(str(saved), compat_mode="strict")
+    assert restored.stock_non_negative_default is restored.flow_non_negative_default is None
+    assert all(s.non_negative for s in restored.stocks.values())
+    assert not any(f.non_negative for f in restored.flows.values())
+    assert model.to_xml(auto_layout=False) == before
+
+
+def test_stella_retains_text_around_scoped_markers(tmp_path):
+    source = tmp_path / "mixed.xmile"
+    source.write_text(OVERRIDE_XML.replace(
+        "<non_negative/></behavior>",
+        "<stock><non_negative/></stock>after stock<non_negative/>after rule</behavior>",
+    ))
+    model = parse_stmx(str(source))
+    native = ET.fromstring(model.to_xml(auto_layout=False, for_stella=True))
+    assert native.findtext("{*}behavior") == "after stockafter rule"
+
+
+def test_stella_preserves_shared_defaults_for_unmodeled_content(tmp_path):
+    source = tmp_path / "multiple.xmile"
+    source.write_text(OVERRIDE_XML.replace("</xmile>", '<model name="Other"/></xmile>'))
+    model = parse_stmx(str(source))
+    xml = model.to_xml(auto_layout=False, for_stella=True)
+    assert ET.fromstring(xml).find("{*}behavior/{*}non_negative") is not None
+    assert xml.count("<non_negative>false</non_negative>") == 2
+    assert any("non-negative" in warning for warning in model.last_export_warnings)
+
+
 @pytest.mark.parametrize("global_default", [True, False])
 def test_explicit_false_survives_round_trip_and_matches_original_pysd(tmp_path, global_default):
     original = tmp_path / "original.stmx"
@@ -257,6 +342,9 @@ def test_non_negative_cascade_and_edits(tmp_path, global_rule, model_rule, local
         model = parse_stmx(str(path), compat_mode="strict")
         assert model.stocks["Water"].non_negative is stock
         assert model.flows["Change"].non_negative is flow
+        native = ET.fromstring(model.to_xml(auto_layout=False, for_stella=True))
+        assert (native.find(".//{*}stock[@name='Water']/{*}non_negative") is not None) is stock
+        assert (native.find(".//{*}flow[@name='Change']/{*}non_negative") is not None) is flow
         exported = model.to_xml(auto_layout=False)
         node = ET.fromstring(exported).find(".//{*}stock[@name='Water']/{*}non_negative")
         assert (node is not None) == bool(local)

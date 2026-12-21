@@ -724,6 +724,14 @@ The `validate_model` tool checks for:
 ## XMILE Compatibility
 
 - Output files use the [XMILE standard](https://docs.oasis-open.org/xmile/xmile/v1.0/xmile-v1.0.html)
+- Use `save_model` with a `.stmx` path (or no extension) for Stella.
+  Stella Professional 4.4.1 treats even `<non_negative>false</non_negative>`
+  as a constraint. For supported models, Stella files, previews, workspace
+  resources and new templates mark only the stocks and flows that should
+  be constrained. To keep the original XMILE defaults and overrides for
+  future edits, save a separate `.xmile` copy before reopening the Stella file.
+  For files with multiple models, permissive export retains shared defaults
+  and warns that Stella may interpret them differently.
 - Compatible with **Stella Professional 1.9+** and **Stella Architect**
 - `permissive` import/export preserves supported content and the selected
   unsupported XML fragments where practical, while returning explicit warnings.

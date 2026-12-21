@@ -356,6 +356,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         model_id, model = get_model(arguments.get("model_id"))
         preview = copy.deepcopy(model)
         xml = preview.to_xml(
+            for_stella=True,
             auto_layout=arguments.get("auto_layout", True),
             resolve_layout_violations=arguments.get("resolve_layout_violations", False),
             compat_mode=arguments.get("compat_mode", "permissive"),

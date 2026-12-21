@@ -214,6 +214,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         if not filepath.suffix:
             filepath = filepath.with_suffix(".stmx")
         xml_content = model.to_xml(
+            for_stella=filepath.suffix.lower() == ".stmx",
             auto_layout=arguments.get("auto_layout", True),
             resolve_layout_violations=arguments.get("resolve_layout_violations", False),
             compat_mode=arguments.get("compat_mode", "permissive"),

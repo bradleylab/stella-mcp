@@ -310,8 +310,8 @@ def save_user_template(
     if target_path.exists() and not overwrite:
         raise ValueError(f"Template '{canonical_name}' already exists. Set overwrite=true to replace it.")
 
-    # Save template exactly as authored; avoid forcing a relayout.
-    target_path.write_text(model.to_xml(auto_layout=False), encoding="utf-8")
+    # Keep the authored layout when saving a Stella-compatible template.
+    target_path.write_text(model.to_xml(auto_layout=False, for_stella=True), encoding="utf-8")
 
     metadata_payload: dict[str, Any] = {"title": model.name}
     clean_description = description.strip()
