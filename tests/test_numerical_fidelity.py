@@ -617,6 +617,23 @@ def test_xmile_precedence_matches_feature_detection(tmp_path):
         parse_stmx(str(path), compat_mode="strict")
 
 
+@pytest.mark.parametrize("tag", ["inflow", "outflow"])
+def test_fallback_namespace_does_not_double_count_stock_flows(tmp_path, tag):
+    path = tmp_path / "flows.xmile"
+    path.write_text(f"""<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
+        xmlns:i="http://iseesystems.com/XMILE">
+        <model><variables>
+          <stock name="Tank"><eqn>1</eqn>
+            <i:{tag}>Change</i:{tag}><{tag}>Change</{tag}>
+          </stock>
+          <flow name="Change"><eqn>1</eqn></flow>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(path), compat_mode="strict")
+    assert getattr(model.stocks["Tank"], tag + "s") == ["Change"]
+    xml = ET.fromstring(model.to_xml(auto_layout=False, compat_mode="strict"))
+    assert [elem.text for elem in xml.findall(f".//{{*}}stock/{{*}}{tag}")] == ["Change"]
+
+
 def test_standalone_tables_cannot_bypass_numerical_checks(tmp_path):
     path = tmp_path / "standalone.stmx"
     body = '<gf name="k"><xpts>0,1</xpts><ypts>NaN,2</ypts></gf>'

@@ -122,7 +122,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         return points
 
     def single_child(parent: ET.Element, tag: str, context: str) -> ET.Element | None:
-        children = findall_children(parent, tag)
+        children = findall_children(parent, tag, all_namespaces=True)
         if len(children) > 1:
             raise ValueError(f"Duplicate {tag} in {context}")
         return children[0] if children else None
@@ -269,7 +269,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         model.prefs_xml = ET.tostring(prefs_elem, encoding="unicode")
 
     # Find variables section
-    model_elems = findall_children(root, "model")
+    model_elems = findall_children(root, "model", all_namespaces=True)
     model_elem = model_elems[0] if model_elems else None
     model.root_extra_children_xml = collect_extra_children(
         root,

@@ -20,8 +20,17 @@ def find_child(parent: ET.Element, name: str) -> ET.Element | None:
     return None
 
 
-def findall_children(parent: ET.Element, name: str) -> list[ET.Element]:
-    return [child for prefix in _PREFIXES for child in parent.findall(prefix + name)]
+def findall_children(
+    parent: ET.Element, name: str, *, all_namespaces: bool = False
+) -> list[ET.Element]:
+    """Prefer a single namespace for lists: merging fallbacks can double a flow."""
+    if all_namespaces:
+        return [child for prefix in _PREFIXES for child in parent.findall(prefix + name)]
+    for prefix in _PREFIXES:
+        matches = parent.findall(prefix + name)
+        if matches:
+            return matches
+    return []
 
 
 def _truthy_flag(value: str | None) -> bool:
@@ -91,7 +100,7 @@ class UnsupportedModelFeatureError(ValueError):
 def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
     """Return preserved-only feature findings before model conversion."""
     findings: list[XmileFeatureFinding] = []
-    models = findall_children(root, "model")
+    models = findall_children(root, "model", all_namespaces=True)
 
     array_locations: list[str] = []
     if findall_children(root, "dimensions"):
