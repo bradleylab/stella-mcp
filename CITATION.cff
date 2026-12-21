@@ -28,7 +28,7 @@ keywords:
   - biogeochemistry
   - teaching
 license: MIT
-version: "0.14.1"
+version: "0.14.2"
 date-released: "2026-12-20"
 repository-code: "https://github.com/bradleylab/stella-mcp"
 url: "https://github.com/bradleylab/stella-mcp"

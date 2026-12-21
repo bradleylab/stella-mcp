@@ -422,6 +422,12 @@ Preview XML in permissive mode (default) and return compatibility warnings when 
 {"name":"get_model_xml","arguments":{"model_id":"imported","compat_mode":"permissive"}}
 ```
 
+For graphical functions, supply either an evenly spaced `xscale` or strictly
+increasing `xpts` with one x value per y value. Use at least two finite points.
+Malformed tables are rejected even on permissive import: dropping a table
+would change the equation. Imported XMILE can include a display scale alongside
+explicit points; the points determine the curve.
+
 Valid graphical function payload:
 
 ```json
@@ -511,6 +517,14 @@ The diagram below is the built-in `sir` template rendered by `render_diagram`
 ![SIR model rendered by render_diagram](docs/images/sir.svg)
 
 ## Simulation
+
+**Upgrading to 0.14.2:** Reopen the original model if it used precise lookup
+points, variables differing only by case, or explicit `non_negative` overrides.
+Check the curves and stock and flow settings against that source. An older
+export may already have rounded a value or enabled an unwanted constraint.
+For ambiguous names like `K` and `k`, open in permissive mode, rename one to a
+distinct name and check its equation references. Validate, save a new copy,
+and rerun affected simulations, comparisons, sweeps and calibrations.
 
 The `simulate` tool runs the current model and returns downsampled time
 series plus per-variable summaries (initial/final/min/max), closing the
