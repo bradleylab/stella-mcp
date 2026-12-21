@@ -44,6 +44,9 @@ class StellaModel:
         self.stocks: dict[str, Stock] = {}
         self.flows: dict[str, Flow] = {}
         self.auxs: dict[str, Aux] = {}
+        # None: no behavior declaration in either scope.
+        self.stock_non_negative_default: bool | None = None
+        self.flow_non_negative_default: bool | None = None
         self.modules: dict[str, Module] = {}
         self.connectors: list[Connector] = []
         self._connector_uid = 0
@@ -216,6 +219,7 @@ class StellaModel:
             inflows=[self._normalize_name(f) for f in (inflows or [])],
             outflows=[self._normalize_name(f) for f in (outflows or [])],
             non_negative=non_negative,
+            inherited_non_negative=None if self.stock_non_negative_default else False,
             x=x,
             y=y,
             position_source="user" if x is not None or y is not None else "auto",
@@ -251,6 +255,7 @@ class StellaModel:
             from_stock=from_key,
             to_stock=to_key,
             non_negative=non_negative,
+            inherited_non_negative=None if self.flow_non_negative_default else False,
             x=x,
             y=y,
             position_source="user" if x is not None or y is not None else "auto",
@@ -432,6 +437,9 @@ class StellaModel:
             for variable in variables.values():
                 key = self._normalize_name(variable.name).casefold()
                 groups.setdefault(key, []).append(variable.name)
+                gf = getattr(variable, "graphical_function", None)
+                if gf is not None and gf.name:
+                    groups.setdefault(self._normalize_name(gf.name).casefold(), []).append(gf.name)
         messages = []
         for names in groups.values():
             if len(names) > 1:
@@ -675,7 +683,7 @@ class StellaModel:
             stock.units = str(units)
         if non_negative is not None:
             stock.non_negative = bool(non_negative)
-            stock.inherited_non_negative = None
+            stock.inherited_non_negative = None if self.stock_non_negative_default else False
         if x is not None:
             stock.x = float(x)
         if y is not None:
@@ -705,7 +713,7 @@ class StellaModel:
             flow.units = str(units)
         if non_negative is not None:
             flow.non_negative = bool(non_negative)
-            flow.inherited_non_negative = None
+            flow.inherited_non_negative = None if self.flow_non_negative_default else False
         if x is not None:
             flow.x = float(x)
         if y is not None:

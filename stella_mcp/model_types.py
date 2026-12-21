@@ -20,6 +20,15 @@ LabelSide = Literal["top", "bottom", "left", "right"]
 PositionSource = Literal["user", "auto"]
 
 
+def _finite_number(value: object) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (float, int)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
+
+
 @dataclass
 class Stock:
     """Represents a stock (reservoir) in the model."""
@@ -53,30 +62,43 @@ class GraphicalFunction:
     xpts: list[float] | None = None
     yscale: tuple[float, float] | None = None
     gf_type: str | None = None
+    name: str | None = None
 
     def validate(self) -> None:
-        """Validate lookup values; imported xpts may also have a display scale."""
-        if self.xscale is None and self.xpts is None:
-            raise ValueError("graphical_function requires xscale or xpts")
+        """Validate a lookup with one unambiguous domain (XMILE §4.1.3)."""
+        if self.gf_type not in (None, "continuous", "discrete", "extrapolate"):
+            raise ValueError(f"Unknown graphical function type: {self.gf_type!r}")
+        if (self.xscale is None) == (self.xpts is None):
+            raise ValueError("graphical_function requires exactly one of xscale or xpts")
         for name, points in (("ypts", self.ypts), ("xpts", self.xpts)):
-            if points is None:
+            if name == "xpts" and points is None:
                 continue
-            if len(points) < 2:
+            if not isinstance(points, (list, tuple)) or len(points) < 2:
                 raise ValueError(f"graphical_function requires at least 2 {name}")
-            if not all(math.isfinite(p) for p in points):
+            if not all(_finite_number(p) for p in points):
                 raise ValueError(f"graphical_function {name} must be finite numbers")
         if self.xpts is not None:
             if len(self.xpts) != len(self.ypts):
                 raise ValueError("graphical_function xpts and ypts must have the same length")
             if any(float(a) >= float(b) for a, b in pairwise(self.xpts)):
-                raise ValueError("graphical_function xpts must be strictly increasing")
+                raise ValueError(
+                    "graphical_function xpts must be strictly increasing. "
+                    "Restore the original <xpts> values in a copy of the file; "
+                    "older exports may have rounded distinct points together."
+                )
         for name, scale in (("xscale", self.xscale), ("yscale", self.yscale)):
             if scale is None:
                 continue
-            if len(scale) != 2 or not all(math.isfinite(v) for v in scale):
-                raise ValueError(f"{name} requires two finite numbers")
-            if float(scale[0]) >= float(scale[1]):
-                raise ValueError(f"{name} must satisfy min < max")
+            self.validate_scale(name, scale)
+
+    @staticmethod
+    def validate_scale(name: str, scale: tuple[float, float]) -> None:
+        if not isinstance(scale, (list, tuple)) or len(scale) != 2 or not all(
+            _finite_number(v) for v in scale
+        ):
+            raise ValueError(f"{name} requires two finite numbers")
+        if float(scale[0]) >= float(scale[1]):
+            raise ValueError(f"{name} must satisfy min < max")
 
 
 @dataclass

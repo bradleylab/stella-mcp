@@ -18,7 +18,8 @@ changed a setting. Upgrading cannot reconstruct those values.
 
 - Preserve lookup points and scale limits through XML, template saves and
   simulation. Reject malformed tables and non-increasing knots instead of
-  silently changing a curve.
+  silently changing a curve. Standalone lookups are preserved in permissive
+  mode but cannot be simulated or exported in strict mode.
 - Report ambiguous case variants by name. Keep them editable in permissive
   mode, but block strict import, strict export and PySD analyses until repaired.
 - Preserve explicit false settings and inherited non-negative behavior on

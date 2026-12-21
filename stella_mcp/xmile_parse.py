@@ -139,17 +139,21 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             return None
         return points
 
-    def parse_gf(elem: ET.Element | None, context: str) -> GraphicalFunction | None:
+    def single_child(parent: ET.Element, tag: str, context: str) -> ET.Element | None:
+        children = [child for child in parent if local_name(child.tag) == tag]
+        if len(children) > 1:
+            raise ValueError(f"Duplicate {tag} in {context}")
+        return find_child(parent, tag)
+
+    def parse_gf(parent: ET.Element, context: str) -> GraphicalFunction | None:
+        elem = single_child(parent, "gf", context)
         if elem is None:
             return None
         gf_type = elem.get("type")
-        for tag in ("xpts", "ypts", "xscale", "yscale"):
-            if len(findall_children(elem, tag)) > 1:
-                raise ValueError(f"Duplicate {tag} in graphical function for {context}")
-        xpts_elem = find_child(elem, "xpts")
-        xscale_elem = find_child(elem, "xscale")
-        yscale_elem = find_child(elem, "yscale")
-        ypts_elem = find_child(elem, "ypts")
+        xpts_elem = single_child(elem, "xpts", context)
+        xscale_elem = single_child(elem, "xscale", context)
+        yscale_elem = single_child(elem, "yscale", context)
+        ypts_elem = single_child(elem, "ypts", context)
 
         xpts = (
             parse_point_list(xpts_elem.text, f"{context}.xpts", sep=xpts_elem.get("sep"))
@@ -170,12 +174,22 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             f"{context}.ypts",
             sep=ypts_elem.get("sep") if ypts_elem is not None else None,
         )
+        # yscale controls the display only. A missing display range can be
+        # inferred from the points without changing the numerical model.
+        try:
+            yscale = scale(yscale_elem)
+            if yscale is not None:
+                GraphicalFunction.validate_scale("yscale", yscale)
+        except ValueError as exc:
+            compat_issue(f"{context}: {exc}; ignoring invalid display yscale")
+            yscale = None
         gf = GraphicalFunction(
             ypts=ypts,
             xscale=scale(xscale_elem),
             xpts=xpts,
-            yscale=scale(yscale_elem),
+            yscale=yscale,
             gf_type=gf_type if gf_type else None,
+            name=elem.get("name"),
         )
         # Dropping a malformed lookup would turn its input into its output.
         try:
@@ -287,7 +301,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         return norm_name in model.stocks or norm_name in model.flows or norm_name in model.auxs
 
     def read_non_negative(parent: ET.Element, context: str) -> bool | None:
-        node = find_child(parent, "non_negative")
+        node = single_child(parent, "non_negative", context)
         if node is None:
             return None
         value = (node.text or "").strip().lower()
@@ -297,24 +311,26 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             return False
         raise ValueError(f"Invalid non_negative value {value!r} for {context}")
 
-    def inherited_default(kind: str) -> bool:
+    def inherited_default(kind: str) -> bool | None:
         # XMILE §2.6: the first applicable behavior wins, from local to global.
         for scope in (model_elem, root):
             if scope is None:
                 continue
-            behavior = find_child(scope, "behavior")
+            behavior = single_child(scope, "behavior", "XMILE scope")
             if behavior is None:
                 continue
-            for parent in (find_child(behavior, kind), behavior):
+            for parent in (single_child(behavior, kind, "behavior"), behavior):
                 if parent is not None:
                     value = read_non_negative(parent, f"{kind} behavior")
                     if value is not None:
                         return value
-        return False
+        return None
 
     if variables is not None:
-        stock_default = inherited_default("stock")
-        flow_default = inherited_default("flow")
+        model.stock_non_negative_default = inherited_default("stock")
+        model.flow_non_negative_default = inherited_default("flow")
+        stock_default = bool(model.stock_non_negative_default)
+        flow_default = bool(model.flow_non_negative_default)
         # Parse stocks
         for stock_elem in findall_children(variables, "stock"):
             parsed_name = parse_required_name(stock_elem, "stock")
@@ -369,7 +385,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
             eqn = find_child(flow_elem, "eqn")
             equation = eqn.text if eqn is not None and eqn.text is not None else "0"
-            gf = parse_gf(find_child(flow_elem, "gf"), f"flow '{name}'")
+            gf = parse_gf(flow_elem, f"flow '{name}'")
             units_elem = find_child(flow_elem, "units")
             units = (
                 units_elem.text if units_elem is not None and units_elem.text is not None else ""
@@ -404,7 +420,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
             eqn = find_child(aux_elem, "eqn")
             equation = eqn.text if eqn is not None and eqn.text is not None else "0"
-            gf = parse_gf(find_child(aux_elem, "gf"), f"aux '{name}'")
+            gf = parse_gf(aux_elem, f"aux '{name}'")
             units_elem = find_child(aux_elem, "units")
             units = (
                 units_elem.text if units_elem is not None and units_elem.text is not None else ""

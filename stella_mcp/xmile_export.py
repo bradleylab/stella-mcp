@@ -204,10 +204,12 @@ def _format_point_list(self, points: list[float]) -> str:
 def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
     gf.validate()  # Direct callers and mutable point lists can bypass the tool builder.
     attrs = f' type="{escape(gf.gf_type)}"' if gf.gf_type else ""
+    if gf.name is not None:
+        attrs += f' name="{escape(gf.name)}"'
     lines.append(f"\t\t\t\t<gf{attrs}>")
     if gf.xpts is not None:
         lines.append(f"\t\t\t\t\t<xpts>{self._format_point_list(gf.xpts)}</xpts>")
-    if gf.xscale is not None:
+    elif gf.xscale is not None:
         low, high = map(_lookup_number, gf.xscale)
         lines.append(f'\t\t\t\t\t<xscale min="{low}" max="{high}"/>')
     if gf.yscale is not None:

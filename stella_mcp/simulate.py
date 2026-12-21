@@ -224,25 +224,25 @@ def _compile_runner(model: StellaModel):
     import numpy as np
 
     sim_model = copy.deepcopy(model)
-    # PySD does not implement the full behavior cascade and gives xscale
-    # priority over explicit knots. Flatten only its temporary input.
-    for item in (*sim_model.stocks.values(), *sim_model.flows.values()):
-        item.inherited_non_negative = None
+    # PySD does not implement the full behavior cascade. Flatten only its input.
+    if sim_model.stock_non_negative_default is not None:
+        for stock in sim_model.stocks.values():
+            stock.inherited_non_negative = None
+    if sim_model.flow_non_negative_default is not None:
+        for flow in sim_model.flows.values():
+            flow.inherited_non_negative = None
     for variable in (*sim_model.flows.values(), *sim_model.auxs.values()):
         gf = variable.graphical_function
         if gf is not None and gf.xscale is not None:
             gf.validate()
-            if gf.xpts is not None:
-                gf.xscale = None
-            else:
-                # PySD expands a scale to evenly spaced floating-point knots.
-                with np.errstate(over="ignore", invalid="ignore"):
-                    knots = np.linspace(*gf.xscale, len(gf.ypts))
-                if not np.all(np.isfinite(knots)) or not np.all(knots[1:] > knots[:-1]):
-                    raise ValueError(
-                        f"'{variable.name}' xscale cannot produce finite, strictly increasing "
-                        "lookup points; widen the interval or supply explicit xpts"
-                    )
+            # PySD expands a scale to evenly spaced floating-point knots.
+            with np.errstate(over="ignore", invalid="ignore"):
+                knots = np.linspace(*gf.xscale, len(gf.ypts))
+            if not np.all(np.isfinite(knots)) or not np.all(knots[1:] > knots[:-1]):
+                raise ValueError(
+                    f"'{variable.name}' xscale cannot produce finite, strictly increasing "
+                    "lookup points; widen the interval or supply explicit xpts"
+                )
     with tempfile.TemporaryDirectory(prefix="stella-mcp-") as directory:
         tmp_path = Path(directory) / "model.stmx"
         tmp_path.write_text(model_to_xml(sim_model, include_views=False), encoding="utf-8")

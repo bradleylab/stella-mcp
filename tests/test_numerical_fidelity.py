@@ -86,6 +86,8 @@ def test_invalid_knots_rejected_at_construction_and_after_mutation(points):
         "<xpts>0,1</xpts><ypts>1,2,3</ypts>",
         '<xscale min="0" max="inf"/><ypts>1,2</ypts>',
         '<xscale min="0"/><ypts>1,2</ypts>',
+        '<xscale min="0" max="1"/><xpts>0,1</xpts><ypts>1,2</ypts>',
+        "<xpts>0,1</xpts><ypts>1,2</ypts><ypts>3,4</ypts>",
     ],
 )
 def test_bad_lookup_cannot_be_silently_reinterpreted(tmp_path, table):
@@ -100,6 +102,19 @@ def test_bad_lookup_cannot_be_silently_reinterpreted(tmp_path, table):
             parse_stmx(str(path), compat_mode=mode)
 
 
+def test_named_inline_lookup_retains_identity_and_detects_collisions(tmp_path):
+    path = tmp_path / "inline.stmx"
+    xml = _lookup_model().to_xml(auto_layout=False)
+    path.write_text(xml.replace("<gf>", '<gf name="amount">'), encoding="utf-8")
+    model = parse_stmx(str(path))
+    assert '<gf name="amount">' in model.to_xml(auto_layout=False)
+    with pytest.raises(ValueError, match="'Amount', 'amount'"):
+        run_simulation(model)
+    path.write_text(xml.replace("<gf>", '<gf type="unknown">'), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unknown graphical function type"):
+        parse_stmx(str(path))
+
+
 def test_unrepresentable_even_spacing_refuses_simulation():
     pytest.importorskip("pysd")
     model = _lookup_model()
@@ -109,17 +124,6 @@ def test_unrepresentable_even_spacing_refuses_simulation():
     )
     with pytest.raises(ValueError, match="Curve.*xscale"):
         run_simulation(model)
-
-
-def test_explicit_knots_take_precedence_over_display_scale(tmp_path):
-    path = tmp_path / "both.stmx"
-    xml = _lookup_model().to_xml(auto_layout=False)
-    path.write_text(xml.replace("<xpts>", '<xscale min="0" max="2"/><xpts>'), encoding="utf-8")
-    model = parse_stmx(str(path), compat_mode="strict")
-    assert '<xscale min="0" max="2"/>' in model.to_xml(auto_layout=False)
-    pytest.importorskip("pysd")
-    assert _series(run_simulation(model))["Amount"] == [0, 0, 0]
-    assert model.auxs["Curve"].graphical_function.xscale == (0, 2)
 
 
 @pytest.mark.parametrize("order", [("K", "k"), ("k", "K")])
@@ -257,3 +261,84 @@ def test_model_behavior_overrides_file_default_for_simulation_only(tmp_path):
     before = model.to_xml(auto_layout=False)
     assert _series(run_simulation(model)) == {"Water": [1, -1, -3], "Level": [10, 9, 8]}
     assert model.to_xml(auto_layout=False) == before
+
+
+def test_inherited_non_negative_actually_limits_negative_values(tmp_path):
+    pysd = pytest.importorskip("pysd")
+    path = tmp_path / "inherited.stmx"
+    path.write_text(
+        OVERRIDE_XML.replace("<non_negative>false</non_negative>", ""), encoding="utf-8"
+    )
+    model = parse_stmx(str(path), compat_mode="strict")
+    expected = {"Water": [1, 0, 0], "Level": [10, 10, 10], "Change": [0, 0, 0]}
+    direct = pysd.read_xmile(str(path)).run()
+    assert {k: direct[k].tolist() for k in expected} == expected
+    assert _series(run_simulation(model, include=list(expected))) == expected
+
+
+def test_false_on_a_new_variable_only_needs_a_tag_under_a_constraint(tmp_path):
+    plain = StellaModel()
+    plain.add_stock("Tank", "1", non_negative=False)
+    plain.add_flow("Loss", "1", from_stock="Tank", non_negative=False)
+    assert "<non_negative" not in plain.to_xml(auto_layout=False)
+    path = tmp_path / "global.stmx"
+    path.write_text(OVERRIDE_XML, encoding="utf-8")
+    scoped = parse_stmx(str(path))
+    scoped.add_stock("Tank", "1", non_negative=False)
+    scoped.add_flow("Loss", "1", from_stock="Tank", non_negative=False)
+    path.write_text(scoped.to_xml(auto_layout=False), encoding="utf-8")
+    saved = parse_stmx(str(path))
+    assert not saved.stocks["Tank"].non_negative
+    assert not saved.flows["Loss"].non_negative
+
+
+def test_invalid_display_range_only_warns_in_permissive_mode(tmp_path):
+    path = tmp_path / "display.stmx"
+    xml = _lookup_model().to_xml(auto_layout=False)
+    path.write_text(xml.replace("<ypts>", '<yscale min="0" max="0"/><ypts>'), encoding="utf-8")
+    with pytest.raises(ValueError, match="yscale"):
+        parse_stmx(str(path), compat_mode="strict")
+    restored = parse_stmx(str(path))
+    assert any("yscale" in warning for warning in restored.compatibility_warnings)
+    assert (
+        restored.auxs["Curve"].graphical_function
+        == _lookup_model().auxs["Curve"].graphical_function
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<aux name="Curve"><eqn>TIME</eqn><gf/><gf/></aux>',
+        '<flow name="Curve"><eqn>TIME</eqn><gf/><gf/></flow>',
+        '<stock name="Tank"><eqn>0</eqn><non_negative/><non_negative>false</non_negative></stock>',
+    ],
+)
+def test_conflicting_declarations_are_not_silently_dropped(tmp_path, body):
+    path = tmp_path / "duplicate.stmx"
+    path.write_text(
+        f"<xmile><model><variables>{body}</variables></model></xmile>", encoding="utf-8"
+    )
+    for mode in ("permissive", "strict"):
+        with pytest.raises(ValueError, match="Duplicate"):
+            parse_stmx(str(path), compat_mode=mode)
+
+
+def test_standalone_tables_cannot_bypass_numerical_checks(tmp_path):
+    path = tmp_path / "standalone.stmx"
+    body = '<gf name="k"><xpts>0,1</xpts><ypts>NaN,2</ypts></gf>'
+    xml = _lookup_model().to_xml(auto_layout=False)
+    path.write_text(
+        xml.replace("<variables>", '<variables><aux name="K"><eqn>1</eqn></aux>' + body),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="standalone_lookups"):
+        parse_stmx(str(path), compat_mode="strict")
+    model = parse_stmx(str(path))
+    assert model.compatibility_warnings
+    saved = ET.fromstring(model.to_xml(auto_layout=False))
+    assert saved.find(".//{*}gf[@name='k']/{*}ypts").text == "NaN,2"
+    with pytest.raises(ValueError, match="standalone_lookups"):
+        model.to_xml(compat_mode="strict")
+    with pytest.raises(ValueError, match="standalone_lookups"):
+        run_simulation(model)

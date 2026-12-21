@@ -116,16 +116,33 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
             )
         )
 
+    lookup_locations: list[str] = []
     module_locations: list[str] = []
     for model_index, model in enumerate(models):
         variables = _direct_children(model, "variables")
         if not variables:
             continue
+        for lookup in _direct_children(variables[0], "gf"):
+            lookup_locations.append(
+                f"/xmile/model[{model_index}]/variables/gf[@name={lookup.get('name', '')!r}]"
+            )
         for module in _direct_children(variables[0], "module"):
             module_locations.append(
                 f"/xmile/model[{model_index}]/variables/module"
                 f"[@name={module.get('name', '')!r}]"
             )
+    if lookup_locations:
+        findings.append(
+            XmileFeatureFinding(
+                code="xmile.standalone_lookups",
+                status="preserved_only",
+                message=(
+                    "Standalone graphical functions are preserved for permissive "
+                    "round-trips but are not modeled or simulated; use an inline lookup"
+                ),
+                locations=tuple(lookup_locations),
+            )
+        )
     if module_locations:
         findings.append(
             XmileFeatureFinding(
