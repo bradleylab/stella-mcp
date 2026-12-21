@@ -2,8 +2,11 @@
 
 import asyncio
 import xml.etree.ElementTree as ET
+from types import SimpleNamespace
 
 import pytest
+from mcp import MCPError
+from mcp.types import LATEST_PROTOCOL_VERSION, ReadResourceRequestParams
 
 from stella_mcp import server, templates
 from stella_mcp.analysis import compare_scenarios, sensitivity_analysis
@@ -330,6 +333,70 @@ def test_multi_model_constraint_warning_reaches_mcp(tmp_path, monkeypatch, mode)
             assert all(name in warnings[0] for name in ("Water", "Change", "Level", "Drain"))
         else:
             assert not any("non-negative" in w for w in warnings)
+
+
+@pytest.mark.parametrize("modern", [False, True])
+@pytest.mark.parametrize("conflict", [False, True])
+def test_resource_cannot_hide_multi_model_constraint_warning(tmp_path, modern, conflict):
+    path = tmp_path / "multiple.xmile"
+    xml = OVERRIDE_XML.replace("</xmile>", '<model name="Other"/></xmile>')
+    if not conflict:
+        xml = xml.replace("<behavior><non_negative/></behavior>", "")
+        xml = xml.replace("<non_negative>false</non_negative>", "<non_negative/>")
+    path.write_text(xml)
+    server._clear_session_store()
+    protocol = LATEST_PROTOCOL_VERSION if modern else "2025-11-25"
+    args = {"model_id": "multi", "filepath": str(path)}
+    uri = "stella://models/multi"
+    if modern:
+        workspace = asyncio.run(server.call_tool("create_workspace", {})).structured_content
+        args.update(workspace)
+        uri = f"stella://workspaces/{workspace['workspace_id']}/models/multi"
+    assert not asyncio.run(server.call_tool("read_model", args, protocol_version=protocol)).is_error
+    request = server._on_read_resource(
+        SimpleNamespace(protocol_version=protocol), ReadResourceRequestParams(uri=uri)
+    )
+    if conflict:
+        with pytest.raises(MCPError, match="non-negative.*Water.*get_model_xml"):
+            asyncio.run(request)
+        preview = asyncio.run(server.call_tool(
+            "get_model_xml", {k: v for k, v in args.items() if k != "filepath"},
+            protocol_version=protocol,
+        ))
+        assert "Water" in preview.structured_content["compatibility_warnings"][0]
+        ET.fromstring(preview.structured_content["xml"])
+    else:
+        [resource] = asyncio.run(request).contents
+        assert resource.mime_type == "application/xml"
+        assert len(ET.fromstring(resource.text).findall("{*}model")) == 2
+
+
+@pytest.mark.parametrize("mode", ["strict", "permissive"])
+def test_constraint_advisory_follows_file_format(tmp_path, mode):
+    server._clear_session_store()
+
+    def transfer(tool, filename, expected):
+        result = asyncio.run(server.call_tool(tool, {
+            "filepath": str(tmp_path / filename), "compat_mode": mode,
+        }))
+        assert not result.is_error, result.content
+        warnings = result.structured_content["compatibility_warnings"]
+        assert bool(warnings) is expected
+        if expected:
+            assert warnings[0] in result.content[0].text
+            assert all(s in warnings[0] for s in ("Stella", "non-negative", "Water", "Change"))
+            assert all(s in warnings[0] for s in ("Level", "Drain", ".stmx"))
+
+    for name in ("in.xmile", "in.STMX"):
+        (tmp_path / name).write_text(OVERRIDE_XML)
+        transfer("read_model", name, name.endswith(".STMX"))
+    for name in ("out.xmile", "out.xml"):
+        transfer("save_model", name, True)
+        assert "<non_negative>false</non_negative>" in (tmp_path / name).read_text()
+    for name in ("native.STMX", "default"):
+        transfer("save_model", name, False)
+        transfer("read_model", name if "." in name else name + ".stmx", False)
+        transfer("save_model", "safe.xmile", False)
 
 
 @pytest.mark.parametrize("global_default", [True, False])

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.14.2] - 2026-12-20
+## [0.14.2] - 2026-12-21
 
 **Rerun affected analyses from original models.** Check graphical functions,
 variables that differ only by case, and stocks or flows that override
@@ -20,11 +20,19 @@ changed a setting. Upgrading cannot reconstruct those values.
   simulation. Reject malformed tables and non-increasing knots instead of
   silently changing a curve. Standalone lookups are preserved in permissive
   mode but cannot be simulated or exported in strict mode.
+- Keep lookup names, interpolation and display ranges when editing points.
+  Accept lookup snapshots with null optional fields and support explicit
+  extrapolation in tool calls.
+- Preserve foreign XML extensions that share names with model settings
+  without treating them as duplicate declarations.
 - Report ambiguous case variants by name. Keep them editable in permissive
   mode, but block strict import, strict export and PySD analyses until repaired.
 - Apply inherited non-negative settings and local overrides to stocks and
   flows in simulations and Stella exports. Use `.stmx` for Stella or
   `.xmile` to preserve the declarations for further editing.
+- Warn when Stella interprets preserved constraints differently. Model
+  resources direct clients to `get_model_xml` when a multi-model file
+  needs a constraint warning that plain XML cannot carry.
 
 ## [0.14.1] - 2026-12-20
 

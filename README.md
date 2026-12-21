@@ -149,8 +149,8 @@ For imported models:
 |------|-------------|
 | `create_model` | Create a new model with name and time settings (start, stop, dt, method) |
 | `set_sim_specs` | Update simulation time settings on an existing model |
-| `read_model` | Load an existing .stmx file |
-| `save_model` | Save model to a .stmx file |
+| `read_model` | Load a Stella or XMILE file |
+| `save_model` | Save a Stella file (`.stmx`) or preserve XMILE declarations (`.xmile`) |
 | `delete_model` | Remove a model from the workspace (saved files untouched) |
 
 ### Templates
@@ -205,7 +205,12 @@ Notes:
 - Use JSON booleans for flags such as `force` and `overwrite`, not strings.
   `save_model` replaces an existing file at the specified path. Choose a new
   path to keep the original. The `overwrite` flag applies to `save_as_template` only.
-- `add_flow` and `add_aux` support optional `graphical_function` payloads (`ypts` plus exactly one of `xscale` or `xpts`).
+- When adding or updating a flow or auxiliary, supply `graphical_function`
+  with `ypts` and exactly one non-null domain (`xscale` or `xpts`). You can
+  pass a lookup from `list_variables` directly back to `update_flow` or
+  `update_aux`. Omitted or null `name`, `type` and `yscale` retain their
+  previous values on update. To change interpolation, set `type` to
+  `continuous`, `discrete` or `extrapolate`.
 - `add_stock`/`add_flow`/`add_aux` reject duplicate variable names across variable types; `add_connector` requires both variables to exist.
 - `set_connector_routing` can target a connector by `connector_uid` or by `from_var` + `to_var`.
 - `save_model` and `get_model_xml` accept `auto_layout` (default `true`) and `resolve_layout_violations` (default `false`).
@@ -732,9 +737,15 @@ The `validate_model` tool checks for:
   future edits, save a separate `.xmile` copy before reopening the Stella file
   or reloading a template. Templates store effective settings, not defaults
   for future variables.
-  For files with multiple models, permissive export retains shared defaults.
+  Any suffix other than `.stmx` (case insensitive) selects XMILE preservation.
+  Even in strict mode, `read_model` warns about settings in an incoming
+  `.stmx` that Stella would read differently. `save_model` warns when
+  preserving those settings in XMILE.
+- For files with multiple models, permissive export retains shared defaults.
   If Stella would read a constraint differently, the warning names affected
   variables in the first model. Additional models are preserved but not checked.
+  In that case both model resource URI forms return an error directing you
+  to `get_model_xml` for the XML and its compatibility warnings.
 - Compatible with **Stella Professional 1.9+** and **Stella Architect**
 - `permissive` import/export preserves supported content and the selected
   unsupported XML fragments where practical, while returning explicit warnings.

@@ -275,6 +275,25 @@ def _needs_marker(variable: Stock | Flow, for_stella: bool) -> bool:
     return variable.non_negative != default
 
 
+def stella_constraint_warning(model) -> str | None:
+    """Explain when Stella would interpret preserved XMILE markers differently."""
+    affected = [
+        repr(variable.name)
+        for group in (model.stocks, model.flows)
+        for variable in group.values()
+        if _needs_marker(variable, for_stella=False) != _needs_marker(variable, for_stella=True)
+    ]
+    if not affected:
+        return None
+    warning = (
+        "Stella treats any local non-negative marker as true and its absence as false. "
+        "This differs from the XMILE settings for: " + ", ".join(affected) + ". "
+    )
+    if model.additional_model_xml:
+        return warning + "Shared defaults are preserved. Additional models are not checked."
+    return warning + "Save a new .stmx copy for Stella or use .xmile to keep the declarations."
+
+
 def _append_non_negative(lines: list[str], variable: Stock | Flow, for_stella: bool) -> None:
     if _needs_marker(variable, for_stella):
         tag = "<non_negative/>" if variable.non_negative else "<non_negative>false</non_negative>"
@@ -323,22 +342,14 @@ def model_to_xml(
         export_warnings.extend(
             finding.message for finding in model.xmile_feature_report.preserved_only
         )
-        if for_stella and model.additional_model_xml:
-            # The same file defaults can govern stocks in the unmodeled sections.
-            affected = [
-                repr(variable.name)
-                for group in (model.stocks, model.flows)
-                for variable in group.values()
-                if _needs_marker(variable, for_stella=False) != _needs_marker(variable, for_stella=True)
-            ]
-            if affected:
-                export_warnings.insert(
-                    0,
-                    "Preserving XMILE declarations across multiple models. Stella may "
-                    "interpret non-negative settings differently in the first model for: "
-                    + ", ".join(affected) + ". Additional models are not checked.",
-                )
-            for_stella = False
+
+    # File defaults may govern stocks in unmodeled sections too.
+    if model.additional_model_xml:
+        for_stella = False
+    if not for_stella and include_views:
+        warning = stella_constraint_warning(model)
+        if warning:
+            export_warnings.insert(0, warning)
 
     for message in model.identifier_collisions():
         compat_issue(message)

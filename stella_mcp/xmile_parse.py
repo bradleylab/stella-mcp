@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from .equation_parser import (
     StellaReservedIdentifierError,
@@ -19,6 +20,7 @@ from .model_types import (
     Stock,
     xmile_name,
 )
+from .xmile_export import stella_constraint_warning
 from .xmile_features import UnsupportedModelFeatureError, detect_xmile_features, findall_children
 
 
@@ -818,5 +820,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             for name in reserved_identifiers
         )
 
+    if Path(filepath).suffix.lower() == ".stmx":
+        warning = stella_constraint_warning(model)
+        if warning:
+            compat_warnings.insert(0, warning)
     model.compatibility_warnings = compat_warnings
     return model

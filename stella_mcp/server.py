@@ -8,9 +8,11 @@ from collections.abc import Callable
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from mcp import MCPError
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 from mcp.types import (
+    INVALID_PARAMS,
     LATEST_PROTOCOL_VERSION,
     CallToolRequestParams,
     CallToolResult,
@@ -31,6 +33,7 @@ from mcp.types import (
 
 from . import __version__
 from .mcp_resources import (
+    ModelResourceConflict,
     build_model_prompt,
     list_all_resources,
     list_prompt_definitions,
@@ -427,15 +430,18 @@ async def _on_list_resources(
 async def _on_read_resource(
     ctx: ServerRequestContext[Any], params: ReadResourceRequestParams
 ) -> ReadResourceResult:
-    content, mime_type = read_resource_content(
-        str(params.uri),
-        workspace_store=_workspace_store,
-        legacy_models=(
-            _workspace_store.list(LEGACY_WORKSPACE_ID)
-            if ctx.protocol_version != LATEST_PROTOCOL_VERSION
-            else ()
-        ),
-    )
+    try:
+        content, mime_type = read_resource_content(
+            str(params.uri),
+            workspace_store=_workspace_store,
+            legacy_models=(
+                _workspace_store.list(LEGACY_WORKSPACE_ID)
+                if ctx.protocol_version != LATEST_PROTOCOL_VERSION
+                else ()
+            ),
+        )
+    except ModelResourceConflict as exc:
+        raise MCPError(code=INVALID_PARAMS, message=str(exc)) from exc
     return ReadResourceResult(
         contents=[TextResourceContents(uri=str(params.uri), mime_type=mime_type, text=content)]
     )
