@@ -10,7 +10,7 @@ from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
 )
-from .model_types import ISEE_NS, XMILE_NS, Flow, GraphicalFunction, Stock
+from .model_types import ISEE_NS, XMILE_NS, Flow, GraphicalFunction, Stock, xmile_name
 
 # Stella accepts GRAPH(input), while XMILE stores only the input expression
 # when a graphical-function definition is present.
@@ -57,9 +57,13 @@ def _iter_all_extra_attrs(self):
     for flow in self.flows.values():
         yield flow.extra_attrs
         yield flow.view_extra_attrs
+        if flow.graphical_function is not None:
+            yield flow.graphical_function.extra_attrs
     for aux in self.auxs.values():
         yield aux.extra_attrs
         yield aux.view_extra_attrs
+        if aux.graphical_function is not None:
+            yield aux.graphical_function.extra_attrs
     for module in self.modules.values():
         yield module.extra_attrs
         yield module.view_extra_attrs
@@ -207,6 +211,7 @@ def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
     attrs = f' type="{escape(gf.gf_type)}"' if gf.gf_type else ""
     if gf.name is not None:
         attrs += f' name="{escape(gf.name)}"'
+    attrs += self._format_extra_attrs(gf.extra_attrs, {"type", "name"})
     lines.append(f"\t\t\t\t<gf{attrs}>")
     if gf.xpts is not None:
         lines.append(f"\t\t\t\t\t<xpts>{self._format_point_list(gf.xpts)}</xpts>")
@@ -217,6 +222,8 @@ def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
         low, high = map(_lookup_number, gf.yscale)
         lines.append(f'\t\t\t\t\t<yscale min="{low}" max="{high}"/>')
     lines.append(f"\t\t\t\t\t<ypts>{self._format_point_list(gf.ypts)}</ypts>")
+    for fragment in gf.extra_children_xml:
+        self._append_xml_fragment(lines, fragment, "\t\t\t\t\t")
     lines.append("\t\t\t\t</gf>")
 
 
@@ -240,8 +247,7 @@ def _stella_behavior(fragment: str) -> str:
     behavior = ET.fromstring(f"<scope>{fragment}</scope>")[0]
 
     def matches(node: ET.Element, *names: str) -> bool:
-        namespace, name = _xml_attr_parts(node.tag)
-        return namespace in (None, XMILE_NS, ISEE_NS) and name in names
+        return xmile_name(node.tag) in names
 
     def empty(node: ET.Element) -> bool:
         return not (len(node) or node.attrib or (node.text or "").strip())
@@ -412,7 +418,7 @@ def model_to_xml(
 
     model._export_ns_prefix_by_uri = model._build_export_ns_prefixes()
     extra_ns_decls = " ".join(
-        f'xmlns:{prefix}="{uri}"' for uri, prefix in sorted(model._export_ns_prefix_by_uri.items())
+        f'xmlns:{prefix}="{escape(uri)}"' for uri, prefix in sorted(model._export_ns_prefix_by_uri.items())
     )
     ns_suffix = f" {extra_ns_decls}" if extra_ns_decls else ""
 

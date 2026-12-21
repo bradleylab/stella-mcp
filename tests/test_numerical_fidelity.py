@@ -471,6 +471,7 @@ def test_invalid_display_range_only_warns_in_permissive_mode(tmp_path):
     [
         '<aux name="Curve"><eqn>TIME</eqn><gf/><gf/></aux>',
         '<flow name="Curve"><eqn>TIME</eqn><gf/><gf/></flow>',
+        '<aux name="Curve"><gf/><gf xmlns="http://iseesystems.com/XMILE"/></aux>',
         '<stock name="Tank"><eqn>0</eqn><non_negative/><non_negative>false</non_negative></stock>',
     ],
 )
@@ -482,6 +483,37 @@ def test_conflicting_declarations_are_not_silently_dropped(tmp_path, body):
     for mode in ("permissive", "strict"):
         with pytest.raises(ValueError, match="Duplicate"):
             parse_stmx(str(path), compat_mode=mode)
+
+
+@pytest.mark.parametrize("mode", ["strict", "permissive"])
+def test_foreign_namesakes_are_preserved_but_not_interpreted(tmp_path, mode):
+    path = tmp_path / "extensions.xmile"
+    path.write_text("""<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
+        xmlns:i="http://iseesystems.com/XMILE" xmlns:e="urn:other">
+      <behavior><e:non_negative>false</e:non_negative><i:non_negative/></behavior>
+      <model><variables>
+        <stock name="Water" e:name="external"><eqn>1</eqn><e:non_negative/></stock>
+        <aux name="Curve"><eqn>TIME</eqn><e:gf>note</e:gf>
+          <gf e:type="info"><e:xpts>note</e:xpts><xpts>0,1</xpts><ypts>2,3</ypts></gf>
+        </aux>
+        <e:gf name="Other"/>
+      </variables></model>
+    </xmile>""")
+    model = parse_stmx(str(path), compat_mode=mode)
+    assert model.stocks["Water"].non_negative
+    assert model.auxs["Curve"].graphical_function.xpts == [0, 1]
+    model.update_aux("Curve", graphical_function=GraphicalFunction([4, 5], xpts=[0, 1]))
+    for native in (True, False):
+        xml = model.to_xml(for_stella=native, auto_layout=False, compat_mode=mode)
+        root = ET.fromstring(xml)
+        assert root.find(".//{*}stock").get("{urn:other}name") == "external"
+        assert len(root.findall(".//{urn:other}non_negative")) == 2
+        assert len(root.findall(".//{urn:other}gf")) == 2
+        gf = root.find(".//{http://docs.oasis-open.org/xmile/ns/XMILE/v1.0}gf")
+        assert gf.get("{urn:other}type") == "info"
+        assert gf.find("{urn:other}xpts").text == "note"
+        path.write_text(xml)
+        assert parse_stmx(str(path), compat_mode=mode).auxs["Curve"].graphical_function.ypts == [4, 5]
 
 
 def test_standalone_tables_cannot_bypass_numerical_checks(tmp_path):

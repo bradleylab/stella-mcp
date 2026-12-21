@@ -6,13 +6,11 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any
 
-
-def _local_name(tag: str) -> str:
-    return tag.split("}", 1)[1] if "}" in tag else tag
+from .model_types import xmile_name
 
 
-def _direct_children(parent: ET.Element, name: str) -> list[ET.Element]:
-    return [child for child in list(parent) if _local_name(child.tag) == name]
+def findall_children(parent: ET.Element, name: str) -> list[ET.Element]:
+    return [child for child in parent if xmile_name(child.tag) == name]
 
 
 def _truthy_flag(value: str | None) -> bool:
@@ -82,25 +80,26 @@ class UnsupportedModelFeatureError(ValueError):
 def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
     """Return preserved-only feature findings before model conversion."""
     findings: list[XmileFeatureFinding] = []
-    models = _direct_children(root, "model")
+    models = findall_children(root, "model")
 
     array_locations: list[str] = []
-    if _direct_children(root, "dimensions"):
+    if findall_children(root, "dimensions"):
         array_locations.append("/xmile/dimensions")
-    headers = _direct_children(root, "header")
+    headers = findall_children(root, "header")
     if headers:
-        smiles = _direct_children(headers[0], "smile")
+        smiles = findall_children(headers[0], "smile")
         if smiles and _truthy_flag(smiles[0].get("uses_arrays")):
             array_locations.append("/xmile/header/smile/@uses_arrays")
     for model_index, model in enumerate(models):
-        variables = _direct_children(model, "variables")
+        variables = findall_children(model, "variables")
         if not variables:
             continue
         for variable in list(variables[0]):
-            if _direct_children(variable, "dimensions"):
+            kind = xmile_name(variable.tag)
+            if kind is not None and findall_children(variable, "dimensions"):
                 variable_name = variable.get("name", "")
                 array_locations.append(
-                    f"/xmile/model[{model_index}]/variables/{_local_name(variable.tag)}"
+                    f"/xmile/model[{model_index}]/variables/{kind}"
                     f"[@name={variable_name!r}]/dimensions"
                 )
     if array_locations:
@@ -119,14 +118,14 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
     lookup_locations: list[str] = []
     module_locations: list[str] = []
     for model_index, model in enumerate(models):
-        variables = _direct_children(model, "variables")
+        variables = findall_children(model, "variables")
         if not variables:
             continue
-        for lookup in _direct_children(variables[0], "gf"):
+        for lookup in findall_children(variables[0], "gf"):
             lookup_locations.append(
                 f"/xmile/model[{model_index}]/variables/gf[@name={lookup.get('name', '')!r}]"
             )
-        for module in _direct_children(variables[0], "module"):
+        for module in findall_children(variables[0], "module"):
             module_locations.append(
                 f"/xmile/model[{model_index}]/variables/module"
                 f"[@name={module.get('name', '')!r}]"

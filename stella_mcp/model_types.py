@@ -21,6 +21,14 @@ LabelSide = Literal["top", "bottom", "left", "right"]
 PositionSource = Literal["user", "auto"]
 
 
+def xmile_name(tag: str) -> str | None:
+    """Match bare, XMILE and isee names, never a foreign extension's local name."""
+    if not tag.startswith("{"):
+        return tag
+    namespace, _, name = tag[1:].partition("}")
+    return name if namespace in (XMILE_NS, ISEE_NS) else None
+
+
 def _finite_number(value: object) -> bool:
     if isinstance(value, bool) or not isinstance(value, (float, int)):
         return False
@@ -64,6 +72,8 @@ class GraphicalFunction:
     yscale: tuple[float, float] | None = None
     gf_type: str | None = None
     name: str | None = None
+    extra_attrs: dict[str, str] = field(default_factory=dict)
+    extra_children_xml: list[str] = field(default_factory=list)
 
     def with_defaults_from(self, previous: GraphicalFunction | None) -> GraphicalFunction:
         """Replace the points and domain without resetting omitted lookup metadata."""
@@ -74,6 +84,8 @@ class GraphicalFunction:
             name=self.name if self.name is not None else previous.name,
             gf_type=self.gf_type if self.gf_type is not None else previous.gf_type,
             yscale=self.yscale if self.yscale is not None else previous.yscale,
+            extra_attrs=self.extra_attrs or previous.extra_attrs.copy(),
+            extra_children_xml=self.extra_children_xml or previous.extra_children_xml.copy(),
         )
 
     def validate(self) -> None:
