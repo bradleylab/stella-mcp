@@ -277,6 +277,15 @@ def test_stella_retains_text_around_scoped_markers(tmp_path):
     assert native.findtext("{*}behavior") == "after stockafter rule"
 
 
+def test_stella_escapes_text_after_removed_behavior(tmp_path):
+    source = tmp_path / "tail.xmile"
+    source.write_text(OVERRIDE_XML.replace("</behavior>", "</behavior>a &amp; b &lt; c"))
+    model = parse_stmx(str(source))
+    native = ET.fromstring(model.to_xml(auto_layout=False, for_stella=True))
+    assert native.find("{*}behavior") is None
+    assert "a & b < c" in "".join(native.itertext())
+
+
 def test_stella_preserves_shared_defaults_for_unmodeled_content(tmp_path):
     source = tmp_path / "multiple.xmile"
     source.write_text(OVERRIDE_XML.replace("</xmile>", '<model name="Other"/></xmile>'))

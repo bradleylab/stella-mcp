@@ -258,7 +258,9 @@ def _stella_behavior(fragment: str) -> str:
                     _remove_preserving_tail(behavior, scope)
     if not changed:
         return fragment
-    return (behavior.tail or "") if empty(behavior) else ET.tostring(behavior, encoding="unicode")
+    if empty(behavior):
+        return escape(behavior.tail or "", quote=False)
+    return ET.tostring(behavior, encoding="unicode")
 
 
 def _append_non_negative(lines: list[str], variable: Stock | Flow, for_stella: bool) -> None:
