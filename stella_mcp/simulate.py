@@ -217,14 +217,41 @@ def _compile_runner(model: StellaModel):
     ``runner.run(reload=True, ...)`` to restore the original equations.
     """
     ensure_supported_for_simulation(model.xmile_feature_report)
+    collisions = model.identifier_collisions()
+    if collisions:
+        raise ValueError(" ".join(collisions))
     pysd = _import_pysd()
+    import numpy as np
+
     sim_model = copy.deepcopy(model)
+    # PySD does not implement the full behavior cascade and gives xscale
+    # priority over explicit knots. Flatten only its temporary input.
+    for item in (*sim_model.stocks.values(), *sim_model.flows.values()):
+        item.inherited_non_negative = None
+    for variable in (*sim_model.flows.values(), *sim_model.auxs.values()):
+        gf = variable.graphical_function
+        if gf is not None and gf.xscale is not None:
+            gf.validate()
+            if gf.xpts is not None:
+                gf.xscale = None
+            else:
+                # PySD expands a scale to evenly spaced floating-point knots.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    knots = np.linspace(*gf.xscale, len(gf.ypts))
+                if not np.all(np.isfinite(knots)) or not np.all(knots[1:] > knots[:-1]):
+                    raise ValueError(
+                        f"'{variable.name}' xscale cannot produce finite, strictly increasing "
+                        "lookup points; widen the interval or supply explicit xpts"
+                    )
     with tempfile.TemporaryDirectory(prefix="stella-mcp-") as directory:
         tmp_path = Path(directory) / "model.stmx"
         tmp_path.write_text(model_to_xml(sim_model, include_views=False), encoding="utf-8")
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
-            runner = pysd.read_xmile(str(tmp_path))
+            # PySD generates Python lookup literals via numpy.array2string.
+            # Default display precision can collapse distinct knots a second time.
+            with np.printoptions(floatmode="unique", suppress=False, formatter=None):
+                runner = pysd.read_xmile(str(tmp_path))
             yield runner
 
 

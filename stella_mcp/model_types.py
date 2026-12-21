@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from itertools import pairwise
 from typing import Literal
 
 XMILE_NS = "http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
@@ -38,6 +40,8 @@ class Stock:
     extra_attrs: dict[str, str] = field(default_factory=dict)
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
+    # None means an explicit local setting, otherwise record the inherited value.
+    inherited_non_negative: bool | None = None
 
 
 @dataclass
@@ -49,6 +53,30 @@ class GraphicalFunction:
     xpts: list[float] | None = None
     yscale: tuple[float, float] | None = None
     gf_type: str | None = None
+
+    def validate(self) -> None:
+        """Validate lookup values; imported xpts may also have a display scale."""
+        if self.xscale is None and self.xpts is None:
+            raise ValueError("graphical_function requires xscale or xpts")
+        for name, points in (("ypts", self.ypts), ("xpts", self.xpts)):
+            if points is None:
+                continue
+            if len(points) < 2:
+                raise ValueError(f"graphical_function requires at least 2 {name}")
+            if not all(math.isfinite(p) for p in points):
+                raise ValueError(f"graphical_function {name} must be finite numbers")
+        if self.xpts is not None:
+            if len(self.xpts) != len(self.ypts):
+                raise ValueError("graphical_function xpts and ypts must have the same length")
+            if any(float(a) >= float(b) for a, b in pairwise(self.xpts)):
+                raise ValueError("graphical_function xpts must be strictly increasing")
+        for name, scale in (("xscale", self.xscale), ("yscale", self.yscale)):
+            if scale is None:
+                continue
+            if len(scale) != 2 or not all(math.isfinite(v) for v in scale):
+                raise ValueError(f"{name} requires two finite numbers")
+            if float(scale[0]) >= float(scale[1]):
+                raise ValueError(f"{name} must satisfy min < max")
 
 
 @dataclass
@@ -72,6 +100,7 @@ class Flow:
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
     view_extra_children_xml: list[str] = field(default_factory=list)
+    inherited_non_negative: bool | None = None
 
 
 @dataclass

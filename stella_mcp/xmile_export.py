@@ -190,23 +190,37 @@ def _stella_connector_points(connector) -> tuple[tuple[float, float], ...]:
     return tuple(anchored)
 
 
+def _lookup_number(value: float) -> str:
+    """Shortest round-tripping decimal, keeping integer knots compact."""
+    return repr(float(value)).removesuffix(".0")
+
+
 def _format_point_list(self, points: list[float]) -> str:
     # XMILE defines point lists as comma-separated (the sep attribute can
     # override, but readers like Stella and PySD assume the spec default).
-    return ",".join(f"{p:g}" for p in points)
+    return ",".join(_lookup_number(p) for p in points)
 
 
 def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
+    gf.validate()  # Direct callers and mutable point lists can bypass the tool builder.
     attrs = f' type="{escape(gf.gf_type)}"' if gf.gf_type else ""
     lines.append(f"\t\t\t\t<gf{attrs}>")
     if gf.xpts is not None:
         lines.append(f"\t\t\t\t\t<xpts>{self._format_point_list(gf.xpts)}</xpts>")
-    elif gf.xscale is not None:
-        lines.append(f'\t\t\t\t\t<xscale min="{gf.xscale[0]:g}" max="{gf.xscale[1]:g}"/>')
+    if gf.xscale is not None:
+        low, high = map(_lookup_number, gf.xscale)
+        lines.append(f'\t\t\t\t\t<xscale min="{low}" max="{high}"/>')
     if gf.yscale is not None:
-        lines.append(f'\t\t\t\t\t<yscale min="{gf.yscale[0]:g}" max="{gf.yscale[1]:g}"/>')
+        low, high = map(_lookup_number, gf.yscale)
+        lines.append(f'\t\t\t\t\t<yscale min="{low}" max="{high}"/>')
     lines.append(f"\t\t\t\t\t<ypts>{self._format_point_list(gf.ypts)}</ypts>")
     lines.append("\t\t\t\t</gf>")
+
+
+def _append_non_negative(lines: list[str], value: bool, inherited: bool | None) -> None:
+    if value != inherited:
+        tag = "<non_negative/>" if value else "<non_negative>false</non_negative>"
+        lines.append(f"\t\t\t\t{tag}")
 
 
 def gf_eqn_text(equation: str) -> str:
@@ -249,6 +263,9 @@ def model_to_xml(
         export_warnings.extend(
             finding.message for finding in model.xmile_feature_report.preserved_only
         )
+
+    for message in model.identifier_collisions():
+        compat_issue(message)
 
     reserved_identifiers = find_stella_reserved_identifiers(
         [
@@ -405,8 +422,7 @@ def model_to_xml(
             lines.append(f"\t\t\t\t<inflow>{escape(inflow)}</inflow>")
         for outflow in stock.outflows:
             lines.append(f"\t\t\t\t<outflow>{escape(outflow)}</outflow>")
-        if stock.non_negative:
-            lines.append("\t\t\t\t<non_negative/>")
+        _append_non_negative(lines, stock.non_negative, stock.inherited_non_negative)
         if stock.units:
             lines.append(f"\t\t\t\t<units>{escape(stock.units)}</units>")
         for fragment in stock.extra_children_xml:
@@ -427,8 +443,7 @@ def model_to_xml(
             model._add_graphical_function_str(lines, flow.graphical_function)
         else:
             lines.append(f"\t\t\t\t<eqn>{escape(flow.equation)}</eqn>")
-        if flow.non_negative:
-            lines.append("\t\t\t\t<non_negative/>")
+        _append_non_negative(lines, flow.non_negative, flow.inherited_non_negative)
         if flow.units:
             lines.append(f"\t\t\t\t<units>{escape(flow.units)}</units>")
         for fragment in flow.extra_children_xml:

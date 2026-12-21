@@ -94,7 +94,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         # XMILE point lists are comma-separated by default, with an optional
         # sep attribute; exports from older versions of this package used
         # spaces, so whitespace splitting is kept as the fallback.
-        if sep:
+        if sep and sep.isspace():
+            tokens = text.split()
+        elif sep:
             tokens = text.split(sep)
         elif "," in text:
             tokens = text.split(",")
@@ -103,13 +105,10 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         values: list[float] = []
         for raw in tokens:
             raw = raw.strip()
-            if not raw:
-                continue
             try:
                 values.append(float(raw))
-            except ValueError:
-                compat_issue(f"Invalid numeric value '{raw}' in {context}")
-                return []
+            except ValueError as exc:
+                raise ValueError(f"Invalid numeric value '{raw}' in {context}") from exc
         return values
 
     def parse_optional_float(value: str | None, context: str) -> float | None:
@@ -144,6 +143,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         if elem is None:
             return None
         gf_type = elem.get("type")
+        for tag in ("xpts", "ypts", "xscale", "yscale"):
+            if len(findall_children(elem, tag)) > 1:
+                raise ValueError(f"Duplicate {tag} in graphical function for {context}")
         xpts_elem = find_child(elem, "xpts")
         xscale_elem = find_child(elem, "xscale")
         yscale_elem = find_child(elem, "yscale")
@@ -154,33 +156,33 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             if xpts_elem is not None
             else None
         )
-        xscale = None
-        if xscale_elem is not None:
-            min_val = parse_optional_float(xscale_elem.get("min"), f"{context}.xscale.min")
-            max_val = parse_optional_float(xscale_elem.get("max"), f"{context}.xscale.max")
-            if min_val is not None and max_val is not None:
-                xscale = (min_val, max_val)
-        yscale = None
-        if yscale_elem is not None:
-            min_val = parse_optional_float(yscale_elem.get("min"), f"{context}.yscale.min")
-            max_val = parse_optional_float(yscale_elem.get("max"), f"{context}.yscale.max")
-            if min_val is not None and max_val is not None:
-                yscale = (min_val, max_val)
+
+        def scale(node: ET.Element | None) -> tuple[float, float] | None:
+            if node is None:
+                return None
+            try:
+                return float(node.attrib["min"]), float(node.attrib["max"])
+            except (KeyError, ValueError) as exc:
+                raise ValueError(f"{context}.{local_name(node.tag)} requires numeric min and max") from exc
+
         ypts = parse_point_list(
             ypts_elem.text if ypts_elem is not None else None,
             f"{context}.ypts",
             sep=ypts_elem.get("sep") if ypts_elem is not None else None,
         )
-        if not ypts:
-            compat_issue(f"Graphical function for {context} has empty/invalid ypts and was skipped")
-            return None
-        return GraphicalFunction(
+        gf = GraphicalFunction(
             ypts=ypts,
-            xscale=xscale,
+            xscale=scale(xscale_elem),
             xpts=xpts,
-            yscale=yscale,
+            yscale=scale(yscale_elem),
             gf_type=gf_type if gf_type else None,
         )
+        # Dropping a malformed lookup would turn its input into its output.
+        try:
+            gf.validate()
+        except ValueError as exc:
+            raise ValueError(f"{context}: {exc}") from exc
+        return gf
 
     def parse_required_name(elem: ET.Element, context: str) -> tuple[str, str] | None:
         raw_name = elem.get("name")
@@ -284,7 +286,35 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     def name_collides(norm_name: str) -> bool:
         return norm_name in model.stocks or norm_name in model.flows or norm_name in model.auxs
 
+    def read_non_negative(parent: ET.Element, context: str) -> bool | None:
+        node = find_child(parent, "non_negative")
+        if node is None:
+            return None
+        value = (node.text or "").strip().lower()
+        if value in ("", "true", "1"):
+            return True
+        if value in ("false", "0"):
+            return False
+        raise ValueError(f"Invalid non_negative value {value!r} for {context}")
+
+    def inherited_default(kind: str) -> bool:
+        # XMILE §2.6: the first applicable behavior wins, from local to global.
+        for scope in (model_elem, root):
+            if scope is None:
+                continue
+            behavior = find_child(scope, "behavior")
+            if behavior is None:
+                continue
+            for parent in (find_child(behavior, kind), behavior):
+                if parent is not None:
+                    value = read_non_negative(parent, f"{kind} behavior")
+                    if value is not None:
+                        return value
+        return False
+
     if variables is not None:
+        stock_default = inherited_default("stock")
+        flow_default = inherited_default("flow")
         # Parse stocks
         for stock_elem in findall_children(variables, "stock"):
             parsed_name = parse_required_name(stock_elem, "stock")
@@ -308,7 +338,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             outflows = [outf.text for outf in findall_children(stock_elem, "outflow") if outf.text]
             norm_inflows = [model._normalize_name(value) for value in inflows]
             norm_outflows = [model._normalize_name(value) for value in outflows]
-            non_negative = find_child(stock_elem, "non_negative") is not None
+            non_negative = read_non_negative(stock_elem, f"stock '{name}'")
 
             model.stocks[norm_name] = Stock(
                 name=name,
@@ -316,7 +346,8 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 units=units,
                 inflows=norm_inflows,
                 outflows=norm_outflows,
-                non_negative=non_negative,
+                non_negative=stock_default if non_negative is None else non_negative,
+                inherited_non_negative=stock_default if non_negative is None else None,
                 extra_attrs=collect_extra_attrs(stock_elem, {"name"}),
                 extra_children_xml=collect_extra_children(
                     stock_elem,
@@ -343,13 +374,14 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             units = (
                 units_elem.text if units_elem is not None and units_elem.text is not None else ""
             )
-            non_negative = find_child(flow_elem, "non_negative") is not None
+            non_negative = read_non_negative(flow_elem, f"flow '{name}'")
 
             model.flows[norm_name] = Flow(
                 name=name,
                 equation=equation,
                 units=units,
-                non_negative=non_negative,
+                non_negative=flow_default if non_negative is None else non_negative,
+                inherited_non_negative=flow_default if non_negative is None else None,
                 graphical_function=gf,
                 extra_attrs=collect_extra_attrs(flow_elem, {"name"}),
                 extra_children_xml=collect_extra_children(
@@ -769,6 +801,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                     connector.points_locked = True
             model.connectors.append(connector)
             model._connector_uid = max(model._connector_uid, uid)
+
+    for message in model.identifier_collisions():
+        compat_issue(message)
 
     reserved_identifiers = find_stella_reserved_identifiers(
         [
