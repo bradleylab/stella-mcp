@@ -8,9 +8,11 @@ from collections.abc import Callable
 from typing import Any
 
 from jsonschema import Draft202012Validator
+from mcp import MCPError
 from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 from mcp.types import (
+    INVALID_PARAMS,
     LATEST_PROTOCOL_VERSION,
     CallToolRequestParams,
     CallToolResult,
@@ -31,11 +33,13 @@ from mcp.types import (
 
 from . import __version__
 from .mcp_resources import (
+    ModelResourceConflict,
     build_model_prompt,
     list_all_resources,
     list_prompt_definitions,
     read_resource_content,
 )
+from .model_types import GRAPHICAL_FUNCTION_TYPES
 from .session_store import (
     LEGACY_WORKSPACE_ID,
     SessionDeleteResult,
@@ -55,7 +59,6 @@ _workspace_store = WorkspaceStore()
 _current_workspace_id: contextvars.ContextVar[str] = contextvars.ContextVar(
     "stella_workspace_id", default=LEGACY_WORKSPACE_ID
 )
-_GF_TYPES = {"continuous", "discrete"}
 _WORKSPACE_FREE_TOOLS = {
     "create_workspace",
     "revoke_workspace",
@@ -144,9 +147,9 @@ def build_graphical_function(data: dict | None) -> GraphicalFunction | None:
         return [_lookup_value(name, v) for v in raw]
 
     def scale(name: str) -> tuple[float, float] | None:
-        if name not in data:
+        raw = data.get(name)
+        if raw is None:
             return None
-        raw = data[name]
         if not isinstance(raw, dict) or "min" not in raw or "max" not in raw:
             raise ValueError(f"{name} requires both min and max")
         return _lookup_value(name, raw["min"]), _lookup_value(name, raw["max"])
@@ -154,15 +157,16 @@ def build_graphical_function(data: dict | None) -> GraphicalFunction | None:
     gf_type = data.get("type")
     if gf_type is not None:
         gf_type = str(gf_type).lower()
-        if gf_type not in _GF_TYPES:
-            raise ValueError(f"graphical_function type must be one of {sorted(_GF_TYPES)}")
+        if gf_type not in GRAPHICAL_FUNCTION_TYPES:
+            raise ValueError(f"graphical_function type must be one of {GRAPHICAL_FUNCTION_TYPES}")
 
     gf = GraphicalFunction(
         ypts=points("ypts"),
         xscale=scale("xscale"),
-        xpts=points("xpts") if "xpts" in data else None,
+        xpts=points("xpts") if data.get("xpts") is not None else None,
         yscale=scale("yscale"),
         gf_type=gf_type,
+        name=data.get("name"),
     )
     gf.validate()
     return gf
@@ -426,15 +430,18 @@ async def _on_list_resources(
 async def _on_read_resource(
     ctx: ServerRequestContext[Any], params: ReadResourceRequestParams
 ) -> ReadResourceResult:
-    content, mime_type = read_resource_content(
-        str(params.uri),
-        workspace_store=_workspace_store,
-        legacy_models=(
-            _workspace_store.list(LEGACY_WORKSPACE_ID)
-            if ctx.protocol_version != LATEST_PROTOCOL_VERSION
-            else ()
-        ),
-    )
+    try:
+        content, mime_type = read_resource_content(
+            str(params.uri),
+            workspace_store=_workspace_store,
+            legacy_models=(
+                _workspace_store.list(LEGACY_WORKSPACE_ID)
+                if ctx.protocol_version != LATEST_PROTOCOL_VERSION
+                else ()
+            ),
+        )
+    except ModelResourceConflict as exc:
+        raise MCPError(code=INVALID_PARAMS, message=str(exc)) from exc
     return ReadResourceResult(
         contents=[TextResourceContents(uri=str(params.uri), mime_type=mime_type, text=content)]
     )

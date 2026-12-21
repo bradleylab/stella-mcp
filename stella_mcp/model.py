@@ -723,7 +723,7 @@ class StellaModel:
         if x is not None or y is not None:
             flow.position_source = "user"
         if graphical_function is not None:
-            flow.graphical_function = graphical_function
+            flow.graphical_function = graphical_function.with_defaults_from(flow.graphical_function)
         return flow
 
     def update_aux(
@@ -751,7 +751,7 @@ class StellaModel:
         if x is not None or y is not None:
             aux.position_source = "user"
         if graphical_function is not None:
-            aux.graphical_function = graphical_function
+            aux.graphical_function = graphical_function.with_defaults_from(aux.graphical_function)
         return aux
 
     def create_module(self, name: str, members: list[str] | None = None) -> Module:

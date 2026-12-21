@@ -19,8 +19,10 @@ from urllib.parse import quote, unquote
 
 from mcp.types import GetPromptResult, Prompt, PromptArgument, PromptMessage, Resource, TextContent
 
+from .model import StellaModel
 from .session_store import LEGACY_WORKSPACE_ID, SessionModelEntry, WorkspaceStore
 from .templates import list_templates as list_available_templates
+from .xmile_export import stella_constraint_warning
 
 _TEMPLATE_SCHEME = "stella://templates/"
 _MODEL_SCHEME = "stella://models/"
@@ -81,6 +83,22 @@ def list_all_resources(
     )
 
 
+class ModelResourceConflict(ValueError):
+    """A plain XML resource would hide a compatibility warning."""
+
+
+def _model_resource(model: StellaModel) -> tuple[str, str]:
+    if model.additional_model_xml:
+        warning = stella_constraint_warning(model)
+        if warning:
+            raise ModelResourceConflict(
+                warning + " Use get_model_xml for a preview with warnings, or save_model "
+                "with a new .xmile path for the complete file."
+            )
+    # Export mutates layout state; a read must not rewrite the session diagram.
+    return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
+
+
 def read_resource_content(
     uri: str,
     legacy_models: Sequence[SessionModelEntry] = (),
@@ -107,9 +125,7 @@ def read_resource_content(
         )
         if model is None:
             raise ValueError(f"Unknown model resource '{model_id}'")
-        # Export mutates layout state, so render from a copy — a resource
-        # read must not rewrite the session model's diagram.
-        return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
+        return _model_resource(model)
     if uri.startswith(_WORKSPACE_SCHEME):
         if workspace_store is None:
             raise ValueError("Workspace model resources require an explicit workspace store")
@@ -119,7 +135,7 @@ def read_resource_content(
         workspace_id = unquote(path[0])
         model_id = unquote(path[2])
         model = workspace_store.lookup(workspace_id, model_id)
-        return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
+        return _model_resource(model)
     raise ValueError(f"Unsupported resource URI '{uri}'")
 
 

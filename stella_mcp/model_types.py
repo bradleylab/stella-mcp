@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Literal
 
 XMILE_NS = "http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
 ISEE_NS = "http://iseesystems.com/XMILE"
+GRAPHICAL_FUNCTION_TYPES = ("continuous", "discrete", "extrapolate")
 AUX_RADIUS = 18
 DEFAULT_VIEW_PAGE_WIDTH = 768.0
 DEFAULT_VIEW_PAGE_HEIGHT = 596.0
@@ -18,6 +19,14 @@ DEFAULT_VIEW_FONT_POINTS = 9.0
 
 LabelSide = Literal["top", "bottom", "left", "right"]
 PositionSource = Literal["user", "auto"]
+
+
+def xmile_name(tag: str) -> str | None:
+    """Match bare, XMILE and isee names, never a foreign extension's local name."""
+    if not tag.startswith("{"):
+        return tag
+    namespace, _, name = tag[1:].partition("}")
+    return name if namespace in (XMILE_NS, ISEE_NS) else None
 
 
 def _finite_number(value: object) -> bool:
@@ -63,10 +72,30 @@ class GraphicalFunction:
     yscale: tuple[float, float] | None = None
     gf_type: str | None = None
     name: str | None = None
+    extra_attrs: dict[str, str] = field(default_factory=dict)
+    extra_children_xml: list[str] = field(default_factory=list)
+
+    def with_defaults_from(self, previous: GraphicalFunction | None) -> GraphicalFunction:
+        """Replace the points and domain without resetting omitted lookup metadata."""
+        if previous is None:
+            return self
+        return replace(
+            self,
+            name=self.name if self.name is not None else previous.name,
+            gf_type=self.gf_type if self.gf_type is not None else previous.gf_type,
+            yscale=self.yscale if self.yscale is not None else previous.yscale,
+            extra_attrs=self.extra_attrs or previous.extra_attrs.copy(),
+            extra_children_xml=self.extra_children_xml or previous.extra_children_xml.copy(),
+        )
 
     def validate(self) -> None:
         """Validate a lookup with one unambiguous domain (XMILE §4.1.3)."""
-        if self.gf_type not in (None, "continuous", "discrete", "extrapolate"):
+        if self.name is not None and (
+            not isinstance(self.name, str) or not self.name.strip()
+            or any(c < " " or "\ud800" <= c <= "\udfff" or c in "\ufffe\uffff" for c in self.name)
+        ):
+            raise ValueError("graphical_function name must be a non-empty single-line XML string")
+        if self.gf_type is not None and self.gf_type not in GRAPHICAL_FUNCTION_TYPES:
             raise ValueError(f"Unknown graphical function type: {self.gf_type!r}")
         if (self.xscale is None) == (self.xpts is None):
             raise ValueError("graphical_function requires exactly one of xscale or xpts")

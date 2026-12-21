@@ -170,6 +170,20 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                 )
                 assert current.structured_content["model"]["model_id"] == "stdio_roundtrip"
 
+            multi = output_path.with_name("multi.stmx")
+            multi.write_text(
+                '<xmile><model><variables><stock name="Tank"><eqn>1</eqn>'
+                '<non_negative>false</non_negative></stock></variables></model>'
+                '<model name="Other"/></xmile>', encoding="utf-8",
+            )
+            loaded = await client.call_tool(
+                "read_model", {"model_id": "multi", "filepath": str(multi), **workspace},
+            )
+            assert not loaded.is_error
+            prefix = f"workspaces/{workspace['workspace_id']}/" if workspace else ""
+            with pytest.raises(MCPError, match="non-negative.*Tank.*get_model_xml.*save_model"):
+                await client.read_resource(f"stella://{prefix}models/multi")
+
             unknown = await client.call_tool("not_a_stella_tool", {})
             assert unknown.is_error is True
             assert unknown.structured_content["error"]["code"] == "unknown_tool"

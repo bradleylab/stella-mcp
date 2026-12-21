@@ -14,6 +14,7 @@ from typing import Any
 
 from mcp.types import CallToolResult, TextContent
 
+from ..model_types import GRAPHICAL_FUNCTION_TYPES
 from ..session_store import SessionDeleteResult, SessionModelEntry
 from ..tool_results import BatchItemError
 from ..xmile import GraphicalFunction, StellaModel
@@ -59,8 +60,16 @@ def build_shared_schemas() -> SharedSchemas:
     }
     graphical_function_schema = {
         "type": "object",
-        "description": "Graphical function (lookup table) definition",
+        "description": (
+            "Supply ypts and exactly one non-null X domain. On update, omitted or null "
+            "name, type and yscale retain their previous values."
+        ),
         "properties": {
+            "name": {
+                "type": ["string", "null"],
+                "pattern": r"\S",
+                "description": "Optional lookup name, distinct from the variable name field",
+            },
             "ypts": {
                 "type": "array",
                 "items": {"type": "number"},
@@ -68,7 +77,7 @@ def build_shared_schemas() -> SharedSchemas:
                 "description": "Y values for the lookup table",
             },
             "xscale": {
-                "type": "object",
+                "type": ["object", "null"],
                 "description": "X scale when x points are evenly spaced",
                 "properties": {
                     "min": {"type": "number"},
@@ -77,13 +86,13 @@ def build_shared_schemas() -> SharedSchemas:
                 "required": ["min", "max"],
             },
             "xpts": {
-                "type": "array",
+                "type": ["array", "null"],
                 "items": {"type": "number"},
                 "minItems": 2,
                 "description": "Explicit X values (same length as ypts)",
             },
             "yscale": {
-                "type": "object",
+                "type": ["object", "null"],
                 "description": "Optional Y scale for display",
                 "properties": {
                     "min": {"type": "number"},
@@ -92,15 +101,15 @@ def build_shared_schemas() -> SharedSchemas:
                 "required": ["min", "max"],
             },
             "type": {
-                "type": "string",
-                "enum": ["continuous", "discrete"],
-                "description": "Graphical function type (e.g., continuous or discrete)",
+                "type": ["string", "null"],
+                "enum": [*GRAPHICAL_FUNCTION_TYPES, None],
+                "description": "Lookup interpolation mode",
             },
         },
         "required": ["ypts"],
         "oneOf": [
-            {"required": ["xscale"]},
-            {"required": ["xpts"]},
+            {"required": ["xscale"], "properties": {"xscale": {"type": "object"}}},
+            {"required": ["xpts"], "properties": {"xpts": {"type": "array"}}},
         ],
     }
     stock_item_schema = {

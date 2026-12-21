@@ -34,12 +34,15 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
     return [
         Tool(
             name="save_model",
-            description="Save the current model to a .stmx file",
+            description=(
+                "Save the current model. Use .stmx or no extension for Stella; .xmile and "
+                "other suffixes preserve XMILE defaults and overrides. Check compatibility warnings."
+            ),
             input_schema={
                 "type": "object",
                 "properties": {
                     "model_id": model_id_property,
-                    "filepath": {"type": "string", "description": "Output file path (.stmx)"},
+                    "filepath": {"type": "string", "description": "Output path (default: .stmx)"},
                     "auto_layout": {
                         "type": "boolean",
                         "description": "Whether to auto-layout before export",
@@ -93,7 +96,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
         ),
         Tool(
             name="read_model",
-            description="Read an existing .stmx file and load it as the current model",
+            description="Read a Stella or XMILE file and load it as the current model",
             input_schema={
                 "type": "object",
                 "properties": {
@@ -103,7 +106,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                             "Optional model ID to load into/assign in this session"
                         ),
                     },
-                    "filepath": {"type": "string", "description": "Path to .stmx file"},
+                    "filepath": {"type": "string", "description": "Path to .stmx or XMILE file"},
                     "compat_mode": {
                         "type": "string",
                         "enum": ["permissive", "strict"],

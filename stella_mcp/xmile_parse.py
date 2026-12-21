@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 from .equation_parser import (
     StellaReservedIdentifierError,
@@ -11,15 +12,21 @@ from .equation_parser import (
 from .model import StellaModel
 from .model_types import (
     ISEE_NS,
-    XMILE_NS,
     Aux,
     Connector,
     Flow,
     GraphicalFunction,
     Module,
     Stock,
+    xmile_name,
 )
-from .xmile_features import UnsupportedModelFeatureError, detect_xmile_features
+from .xmile_export import stella_constraint_warning
+from .xmile_features import (
+    UnsupportedModelFeatureError,
+    detect_xmile_features,
+    find_child,
+    findall_children,
+)
 
 
 def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaModel:
@@ -45,37 +52,12 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         raise UnsupportedModelFeatureError(feature_report.preserved_only)
     compat_warnings.extend(finding.message for finding in feature_report.preserved_only)
 
-    # Handle namespaces with full Clark notation
-    xmile = f"{{{XMILE_NS}}}"
     isee = f"{{{ISEE_NS}}}"
-
-    def find_child(parent, tag):
-        """Find direct child element."""
-        elem = parent.find(f"{xmile}{tag}")
-        if elem is None:
-            elem = parent.find(f"{isee}{tag}")
-        if elem is None:
-            elem = parent.find(tag)
-        return elem
-
-    def findall_children(parent, tag):
-        """Find all direct children with given tag."""
-        elems = parent.findall(f"{xmile}{tag}")
-        if not elems:
-            elems = parent.findall(f"{isee}{tag}")
-        if not elems:
-            elems = parent.findall(tag)
-        return elems
-
-    def local_name(tag: str) -> str:
-        if "}" in tag:
-            return tag.split("}", 1)[1]
-        return tag
 
     def collect_extra_attrs(elem: ET.Element, known_attr_names: set[str]) -> dict[str, str]:
         extras: dict[str, str] = {}
         for key, value in elem.attrib.items():
-            if local_name(key) in known_attr_names:
+            if xmile_name(key) in known_attr_names:
                 continue
             extras[key] = value
         return extras
@@ -83,7 +65,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     def collect_extra_children(elem: ET.Element, known_child_names: set[str]) -> list[str]:
         extras: list[str] = []
         for child in list(elem):
-            if local_name(child.tag) in known_child_names:
+            if xmile_name(child.tag) in known_child_names:
                 continue
             extras.append(ET.tostring(child, encoding="unicode"))
         return extras
@@ -140,10 +122,10 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         return points
 
     def single_child(parent: ET.Element, tag: str, context: str) -> ET.Element | None:
-        children = [child for child in parent if local_name(child.tag) == tag]
+        children = findall_children(parent, tag, all_namespaces=True)
         if len(children) > 1:
             raise ValueError(f"Duplicate {tag} in {context}")
-        return find_child(parent, tag)
+        return children[0] if children else None
 
     def parse_gf(parent: ET.Element, context: str) -> GraphicalFunction | None:
         elem = single_child(parent, "gf", context)
@@ -167,7 +149,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             try:
                 return float(node.attrib["min"]), float(node.attrib["max"])
             except (KeyError, ValueError) as exc:
-                raise ValueError(f"{context}.{local_name(node.tag)} requires numeric min and max") from exc
+                raise ValueError(f"{context}.{xmile_name(node.tag)} requires numeric min and max") from exc
 
         ypts = parse_point_list(
             ypts_elem.text if ypts_elem is not None else None,
@@ -183,13 +165,19 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         except ValueError as exc:
             compat_issue(f"{context}: {exc}; ignoring invalid display yscale")
             yscale = None
+        lookup_name = elem.get("name")
+        if lookup_name is not None and not lookup_name.strip():
+            compat_issue(f"{context}: ignoring blank lookup name")
+            lookup_name = None
         gf = GraphicalFunction(
             ypts=ypts,
             xscale=scale(xscale_elem),
             xpts=xpts,
             yscale=yscale,
             gf_type=gf_type if gf_type else None,
-            name=elem.get("name"),
+            name=lookup_name,
+            extra_attrs=collect_extra_attrs(elem, {"name", "type"}),
+            extra_children_xml=collect_extra_children(elem, {"xpts", "xscale", "yscale", "ypts"}),
         )
         # Dropping a malformed lookup would turn its input into its output.
         try:
@@ -281,7 +269,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         model.prefs_xml = ET.tostring(prefs_elem, encoding="unicode")
 
     # Find variables section
-    model_elems = findall_children(root, "model")
+    model_elems = findall_children(root, "model", all_namespaces=True)
     model_elem = model_elems[0] if model_elems else None
     model.root_extra_children_xml = collect_extra_children(
         root,
@@ -838,5 +826,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             for name in reserved_identifiers
         )
 
+    if Path(filepath).suffix.lower() == ".stmx":
+        warning = stella_constraint_warning(model)
+        if warning:
+            compat_warnings.insert(0, warning)
     model.compatibility_warnings = compat_warnings
     return model
