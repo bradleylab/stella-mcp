@@ -92,7 +92,8 @@ class GraphicalFunction:
     def validate(self) -> None:
         """Validate a lookup with one unambiguous domain (XMILE §4.1.3)."""
         if self.name is not None and (
-            not isinstance(self.name, str) or not self.name.strip()
+            not isinstance(self.name, str)
+            or not self.name.strip()
             or any(c < " " or "\ud800" <= c <= "\udfff" or c in "\ufffe\uffff" for c in self.name)
         ):
             raise ValueError("graphical_function name must be a non-empty single-line XML string")
@@ -123,8 +124,10 @@ class GraphicalFunction:
 
     @staticmethod
     def validate_scale(name: str, scale: tuple[float, float]) -> None:
-        if not isinstance(scale, (list, tuple)) or len(scale) != 2 or not all(
-            _finite_number(v) for v in scale
+        if (
+            not isinstance(scale, (list, tuple))
+            or len(scale) != 2
+            or not all(_finite_number(v) for v in scale)
         ):
             raise ValueError(f"{name} requires two finite numbers")
         if float(scale[0]) >= float(scale[1]):

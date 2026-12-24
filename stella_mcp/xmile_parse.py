@@ -60,12 +60,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     isee = f"{{{ISEE_NS}}}"
 
     def collect_extra_attrs(elem: ET.Element, known_attr_names: set[str]) -> dict[str, str]:
-        extras: dict[str, str] = {}
-        for key, value in elem.attrib.items():
-            if key in known_attr_names:
-                continue
-            extras[key] = value
-        return extras
+        return {key: value for key, value in elem.items() if key not in known_attr_names}
 
     def collect_extra_children(elem: ET.Element, known_child_names: set[str]) -> list[str]:
         extras: list[str] = []
@@ -74,7 +69,14 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 continue
             name = xmile_name(child.tag)
             if name in known_child_names:
-                if name in {"variables", "sim_specs", "header", "eqn", "units", "views"} and child is not find_child(elem, name):
+                if name in {
+                    "variables",
+                    "sim_specs",
+                    "header",
+                    "eqn",
+                    "units",
+                    "views",
+                } and child is not find_child(elem, name):
                     extras.append(ET.tostring(child, encoding="unicode"))
                     compat_warnings.append(f"Additional {name} metadata preserved as opaque XML")
                 continue
@@ -163,7 +165,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             try:
                 return float(node.attrib["min"]), float(node.attrib["max"])
             except (KeyError, ValueError) as exc:
-                raise ValueError(f"{context}.{xmile_name(node.tag)} requires numeric min and max") from exc
+                raise ValueError(
+                    f"{context}.{xmile_name(node.tag)} requires numeric min and max"
+                ) from exc
 
         ypts = parse_point_list(
             ypts_elem.text if ypts_elem is not None else None,
@@ -255,41 +259,27 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             node = single_child(sim_specs, field, "sim_specs")
             if node is None:
                 continue
-            if not node.text:
-                compat_issue(f"sim_specs.{field} must be a number")
             attrs = collect_extra_attrs(node, {"reciprocal"} if field == "dt" else set())
             if attrs:
                 model.xml_section_attrs[field] = attrs
-        start = find_child(sim_specs, "start")
-        if start is not None and start.text:
-            parsed_start = parse_optional_float(start.text, "sim_specs.start")
-            if parsed_start is not None:
-                model.sim_specs.start = parsed_start
-
-        stop = find_child(sim_specs, "stop")
-        if stop is not None and stop.text:
-            parsed_stop = parse_optional_float(stop.text, "sim_specs.stop")
-            if parsed_stop is not None:
-                model.sim_specs.stop = parsed_stop
-
-        dt = find_child(sim_specs, "dt")
-        if dt is not None and dt.text:
-            parsed_dt = parse_optional_float(dt.text, "sim_specs.dt")
-            if parsed_dt is not None:
-                reciprocal = dt.get("reciprocal", "false").strip().lower()
+            value = parse_optional_float(node.text or "", f"sim_specs.{field}")
+            if value is None:
+                continue
+            if field == "dt":
+                reciprocal = node.get("reciprocal", "false").strip().lower()
                 if reciprocal not in {"true", "false", "1", "0"}:
                     compat_issue(f"Invalid sim_specs.dt reciprocal attribute: {reciprocal!r}")
-                elif reciprocal in {"true", "1"}:
-                    if parsed_dt <= 0:
-                        compat_issue(f"sim_specs.dt reciprocal value must be > 0, got {parsed_dt}")
-                    elif not math.isfinite(1.0 / parsed_dt):
+                    continue
+                if value <= 0:
+                    suffix = " reciprocal value" if reciprocal in {"true", "1"} else ""
+                    compat_issue(f"sim_specs.dt{suffix} must be > 0, got {value}")
+                    continue
+                if reciprocal in {"true", "1"}:
+                    value = 1.0 / value
+                    if not math.isfinite(value):
                         compat_issue("sim_specs.dt reciprocal produces a non-finite time step")
-                    else:
-                        model.sim_specs.dt = 1.0 / parsed_dt
-                elif parsed_dt <= 0:
-                    compat_issue(f"sim_specs.dt must be > 0, got {parsed_dt}")
-                else:
-                    model.sim_specs.dt = parsed_dt
+                        continue
+            setattr(model.sim_specs, field, value)
 
         method = sim_specs.get("method")
         if method:
@@ -316,11 +306,13 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     variables = find_child(model_elem, "variables")
     if variables is not None:
         model.xml_section_attrs["variables"] = dict(variables.attrib)
-        model.check_import_declarations([
-            (kind, child.get("name", ""))
-            for child in variables
-            if (kind := xmile_name(child.tag)) in {"stock", "flow", "aux"}
-        ])
+        model.check_import_declarations(
+            [
+                (kind, child.get("name", ""))
+                for child in variables
+                if (kind := xmile_name(child.tag)) in {"stock", "flow", "aux"}
+            ]
+        )
         model.variables_extra_children_xml = collect_extra_children(
             variables,
             known_child_names={"stock", "flow", "aux", "group"},
@@ -382,16 +374,14 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
             inflows = [inf.text for inf in findall_children(stock_elem, "inflow") if inf.text]
             outflows = [outf.text for outf in findall_children(stock_elem, "outflow") if outf.text]
-            norm_inflows = [model._normalize_name(value) for value in inflows]
-            norm_outflows = [model._normalize_name(value) for value in outflows]
             non_negative = read_non_negative(stock_elem, f"stock '{name}'")
 
             model.stocks[norm_name] = Stock(
                 name=name,
                 initial_value=initial_value,
                 units=units,
-                inflows=norm_inflows,
-                outflows=norm_outflows,
+                inflows=inflows,
+                outflows=outflows,
                 non_negative=stock_default if non_negative is None else non_negative,
                 inherited_non_negative=stock_default if non_negative is None else None,
                 extra_attrs=collect_extra_attrs(stock_elem, {"name"}),
@@ -477,7 +467,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             name, norm_name = parsed_name
 
             members: list[str] = []
-            for entity_elem in findall_children(group_elem, "entity"):
+            for entity_elem in findall_children(group_elem, "entity", all_namespaces=True):
                 entity_name = entity_elem.get("name")
                 if not entity_name:
                     compat_issue(f"Module '{name}' includes entity with missing name; skipped")
@@ -508,17 +498,15 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         stock.inflows = [model.reference_key(name) for name in stock.inflows]
         stock.outflows = [model.reference_key(name) for name in stock.outflows]
         for inflow in stock.inflows:
-            norm_inflow = model._normalize_name(inflow)
-            if norm_inflow in model.flows:
-                model.flows[norm_inflow].to_stock = stock_name
+            if inflow in model.flows:
+                model.flows[inflow].to_stock = stock_name
             else:
                 compat_issue(
                     f"Stock '{stock.name}' references inflow '{inflow}' that does not exist"
                 )
         for outflow in stock.outflows:
-            norm_outflow = model._normalize_name(outflow)
-            if norm_outflow in model.flows:
-                model.flows[norm_outflow].from_stock = stock_name
+            if outflow in model.flows:
+                model.flows[outflow].from_stock = stock_name
             else:
                 compat_issue(
                     f"Stock '{stock.name}' references outflow '{outflow}' that does not exist"
@@ -874,8 +862,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         if mode == "strict":
             raise StellaReservedIdentifierError(reserved_identifiers)
         compat_warnings.extend(
-            f"Variable '{name}' conflicts with a Stella/XMILE built-in and may be renamed "
-            "by Stella"
+            f"Variable '{name}' conflicts with a Stella/XMILE built-in and may be renamed by Stella"
             for name in reserved_identifiers
         )
 

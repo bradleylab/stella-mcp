@@ -126,7 +126,7 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
             if xmile_name(key) == "instantaneous_flows" and _truthy_flag(value):
                 unsupported["instantaneous_flows"].append("/xmile/sim_specs/@instantaneous_flows")
     sections = [*models, *findall_children(root, "header", all_namespaces=True)]
-    metadata = any(node.attrib for node in sections) or set(root.attrib) - {"version"}
+    metadata = any(node.attrib for node in sections) or bool(set(root.attrib) - {"version"})
     for section in sections + findall_children(root, "sim_specs", all_namespaces=True):
         for node in section:
             name = xmile_name(node.tag)
@@ -145,7 +145,9 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
             if any(xmile_name(n.tag) == "alias" for view in diagrams for n in view.iter()):
                 warnings.append(f"{base}: diagram aliases are preserved but not rendered or edited")
         primary = find_child(model, "variables")
-        for index, variables in enumerate(findall_children(model, "variables", all_namespaces=True)):
+        for index, variables in enumerate(
+            findall_children(model, "variables", all_namespaces=True)
+        ):
             if variables is not primary and len(variables):
                 unsupported["shadowed_variables"].append(f"{base}/variables[{index}]")
             for variable in variables:

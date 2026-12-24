@@ -380,11 +380,12 @@ def model_to_xml(
         if mode == "strict":
             raise StellaReservedIdentifierError(reserved_identifiers)
         export_warnings.extend(
-            f"Variable '{name}' conflicts with a Stella/XMILE built-in and may be renamed "
-            "by Stella"
+            f"Variable '{name}' conflicts with a Stella/XMILE built-in and may be renamed by Stella"
             for name in reserved_identifiers
         )
 
+    if not math.isfinite(model.sim_specs.dt):
+        raise ValueError("sim_specs.dt must be finite")
     if model.sim_specs.dt <= 0:
         compat_issue(
             f"sim_specs.dt={model.sim_specs.dt} is invalid; exporting with default dt=0.25"
@@ -444,33 +445,38 @@ def model_to_xml(
 
     model._export_ns_prefix_by_uri = model._build_export_ns_prefixes()
     extra_ns_decls = " ".join(
-        f'xmlns:{prefix}="{escape(uri)}"' for uri, prefix in sorted(model._export_ns_prefix_by_uri.items())
+        f'xmlns:{prefix}="{escape(uri)}"'
+        for uri, prefix in sorted(model._export_ns_prefix_by_uri.items())
     )
     ns_suffix = f" {extra_ns_decls}" if extra_ns_decls else ""
 
     lines = []
     lines.append('<?xml version="1.0" encoding="utf-8"?>')
     root_attrs = {"version": "1.0", **model.xml_section_attrs.get("xmile", {})}
-    lines.append(f'<xmile{model._format_extra_attrs(root_attrs)} xmlns="{XMILE_NS}" xmlns:isee="{ISEE_NS}"{ns_suffix}>')
+    lines.append(
+        f'<xmile{model._format_extra_attrs(root_attrs)} xmlns="{XMILE_NS}" xmlns:isee="{ISEE_NS}"{ns_suffix}>'
+    )
 
     # Header
-    lines.append(f'\t<header{_section_attrs(model, "header")}>')
+    lines.append(f"\t<header{_section_attrs(model, 'header')}>")
     smile_attrs = {"version": "1.0", "namespace": "std, isee", **model.header_smile_extra_attrs}
-    lines.append(f'\t\t<smile{model._format_extra_attrs(smile_attrs)}/>')
-    lines.append(f'\t\t<name{_section_attrs(model, "name")}>{escape(model.name)}</name>')
-    lines.append(f'\t\t<uuid{_section_attrs(model, "uuid")}>{escape(model.uuid)}</uuid>')
-    model._append_xml_fragment(lines, model.source_vendor_xml or "<vendor>stella-mcp</vendor>", "\t\t")
+    lines.append(f"\t\t<smile{model._format_extra_attrs(smile_attrs)}/>")
+    lines.append(f"\t\t<name{_section_attrs(model, 'name')}>{escape(model.name)}</name>")
+    lines.append(f"\t\t<uuid{_section_attrs(model, 'uuid')}>{escape(model.uuid)}</uuid>")
     model._append_xml_fragment(
-        lines, model.source_product_xml or f'<product version="{__version__}">stella-mcp</product>', "\t\t"
+        lines, model.source_vendor_xml or "<vendor>stella-mcp</vendor>", "\t\t"
+    )
+    model._append_xml_fragment(
+        lines,
+        model.source_product_xml or f'<product version="{__version__}">stella-mcp</product>',
+        "\t\t",
     )
     # Producer fields belong to the source. Record our writer separately, and
     # keep its lineage when a template is instantiated with a new UUID.
     source = ""
     if model.source_uuid and model.source_uuid != model.uuid:
         source = f' source_uuid="{_attribute(model.source_uuid)}"'
-    lines.append(
-        f'\t\t<mcp:writer xmlns:mcp="urn:stella-mcp" version="{__version__}"{source}/>'
-    )
+    lines.append(f'\t\t<mcp:writer xmlns:mcp="urn:stella-mcp" version="{__version__}"{source}/>')
     for fragment in model.header_extra_children_xml:
         model._append_xml_fragment(lines, fragment, "\t\t")
     lines.append("\t</header>")
@@ -485,9 +491,13 @@ def model_to_xml(
         sim_attrs.setdefault("isee:restore_on_start", "false")
         sim_attrs.setdefault("isee:instantaneous_flows", "false")
     sim_attrs.update(method=model.sim_specs.method, time_units=model.sim_specs.time_units)
-    lines.append(f'\t<sim_specs{model._format_extra_attrs(sim_attrs)}>')
-    lines.append(f'\t\t<start{_section_attrs(model, "start")}>{model._format_number(model.sim_specs.start)}</start>')
-    lines.append(f'\t\t<stop{_section_attrs(model, "stop")}>{model._format_number(model.sim_specs.stop)}</stop>')
+    lines.append(f"\t<sim_specs{model._format_extra_attrs(sim_attrs)}>")
+    lines.append(
+        f"\t\t<start{_section_attrs(model, 'start')}>{model._format_number(model.sim_specs.start)}</start>"
+    )
+    lines.append(
+        f"\t\t<stop{_section_attrs(model, 'stop')}>{model._format_number(model.sim_specs.stop)}</stop>"
+    )
     lines.append(f"\t\t{dt_str}")
     for fragment in model.sim_specs.extra_children_xml:
         model._append_xml_fragment(lines, fragment, "\t\t")
@@ -507,8 +517,8 @@ def model_to_xml(
         model._append_xml_fragment(lines, fragment, "\t")
 
     # Model
-    lines.append(f'\t<model{_section_attrs(model, "model")}>')
-    lines.append(f'\t\t<variables{_section_attrs(model, "variables")}>')
+    lines.append(f"\t<model{_section_attrs(model, 'model')}>")
+    lines.append(f"\t\t<variables{_section_attrs(model, 'variables')}>")
 
     # Stocks
     for name in sorted(model.stocks):
@@ -582,7 +592,7 @@ def model_to_xml(
         )
         lines.append(f'\t\t\t<group name="{display}"{module_extra_attrs}>')
         for member in sorted(module.members):
-            member_display = escape(model._display_name(member))
+            member_display = _attribute(model._display_name(member))
             lines.append(f'\t\t\t\t<entity name="{member_display}"/>')
         for fragment in module.extra_children_xml:
             model._append_xml_fragment(lines, fragment, "\t\t\t\t")
@@ -609,7 +619,7 @@ def model_to_xml(
 
 def _append_views(model, lines: list[str]) -> None:
     """Serialize the diagram for a normal, user-visible XMILE export."""
-    lines.append(f'\t\t<views{_section_attrs(model, "views")}>')
+    lines.append(f"\t\t<views{_section_attrs(model, 'views')}>")
     if model.views_style_xml:
         model._append_xml_fragment(lines, model.views_style_xml, "\t\t\t")
     else:
@@ -626,7 +636,7 @@ def _append_views(model, lines: list[str]) -> None:
     view_attrs["page_height"] = model._format_number(model.view_page_height)
     view_attrs["isee:page_cols"] = str(model.view_page_columns)
     view_attrs["isee:page_rows"] = str(model.view_page_rows)
-    lines.append(f'\t\t\t<view{model._format_extra_attrs(view_attrs)}>')
+    lines.append(f"\t\t\t<view{model._format_extra_attrs(view_attrs)}>")
     if model.inner_view_style_xml:
         model._append_xml_fragment(lines, model.inner_view_style_xml, "\t\t\t\t")
     else:
@@ -704,7 +714,9 @@ def _append_views(model, lines: list[str]) -> None:
         if stock.size_locked:
             sx = stock.x - stock.width / 2 if stock.x is not None else 0
             sy = stock.y - stock.height / 2 if stock.y is not None else 0
-            size_attrs = f' width="{_format_number(stock.width)}" height="{_format_number(stock.height)}"'
+            size_attrs = (
+                f' width="{_format_number(stock.width)}" height="{_format_number(stock.height)}"'
+            )
         else:
             sx = stock.x if stock.x is not None else 0
             sy = stock.y if stock.y is not None else 0
@@ -714,7 +726,9 @@ def _append_views(model, lines: list[str]) -> None:
             stock.view_extra_attrs,
             reserved_names={"x", "y", "width", "height", "name", "label_side"},
         )
-        attrs_text = f'x="{sx}" y="{sy}"{size_attrs} name="{display}"{label_side}{stock_view_extra_attrs}'
+        attrs_text = (
+            f'x="{sx}" y="{sy}"{size_attrs} name="{display}"{label_side}{stock_view_extra_attrs}'
+        )
         _append_view_node(model, lines, "stock", attrs_text, stock.view_extra_children_xml)
 
     # Flow visuals (positions guaranteed by _auto_layout)

@@ -22,7 +22,9 @@ from tests.support.model_fidelity import (
 _CORPUS_ROOT = Path(__file__).parent / "fixtures" / "external_corpus"
 
 
-@pytest.mark.parametrize("xml", ["<html/>", "<xmile/>", '<xmile xmlns="urn:other"><model/></xmile>'])
+@pytest.mark.parametrize(
+    "xml", ["<html/>", "<xmile/>", '<xmile xmlns="urn:other"><model/></xmile>']
+)
 @pytest.mark.parametrize("mode", ["strict", "permissive"])
 def test_unrelated_xml_is_not_an_empty_model(tmp_path, xml, mode):
     source = tmp_path / "unrelated.xml"
@@ -44,8 +46,15 @@ def test_native_producer_uuid_and_settings_are_not_replaced_on_save(tmp_path):
     model = parse_stmx(str(source), compat_mode="strict")
     assert model.source_uuid == model.uuid == original.findtext("{*}header/{*}uuid")
     for native in (False, True):
-        saved = ET.fromstring(model.to_xml(auto_layout=False, for_stella=native, compat_mode="strict"))
-        for path in ("{*}header/{*}uuid", "{*}header/{*}vendor", "{*}header/{*}product", "{*}sim_specs"):
+        saved = ET.fromstring(
+            model.to_xml(auto_layout=False, for_stella=native, compat_mode="strict")
+        )
+        for path in (
+            "{*}header/{*}uuid",
+            "{*}header/{*}vendor",
+            "{*}header/{*}product",
+            "{*}sim_specs",
+        ):
             before, after = original.find(path), saved.find(path)
             assert (before.text.strip(), before.attrib) == (after.text.strip(), after.attrib)
         assert saved.find("{*}header/{urn:stella-mcp}writer").get("version") == __version__
@@ -55,7 +64,14 @@ def test_native_producer_uuid_and_settings_are_not_replaced_on_save(tmp_path):
     reopened = parse_stmx(str(copy_path))
     assert reopened.uuid == "new-copy"
     assert reopened.source_uuid == model.source_uuid
-    assert len(ET.fromstring(reopened.to_xml(auto_layout=False)).findall("{*}header/{urn:stella-mcp}writer")) == 1
+    assert (
+        len(
+            ET.fromstring(reopened.to_xml(auto_layout=False)).findall(
+                "{*}header/{urn:stella-mcp}writer"
+            )
+        )
+        == 1
+    )
 
 
 def test_view_metadata_aliases_and_fractional_geometry_survive(tmp_path):
@@ -85,8 +101,17 @@ line two</e:note></view>
         assert "view" in " ".join(warnings).lower()
         assert "metadata" in " ".join(warnings).lower()
     assert saved.get("{urn:extra}flag") == "yes"
-    for path in ("{*}header", "{*}header/{*}smile", "{*}sim_specs", "{*}model", "{*}model/{*}variables",
-                 ".//{*}views", ".//{*}view", ".//{*}variables/{*}stock", ".//{*}variables/{*}aux"):
+    for path in (
+        "{*}header",
+        "{*}header/{*}smile",
+        "{*}sim_specs",
+        "{*}model",
+        "{*}model/{*}variables",
+        ".//{*}views",
+        ".//{*}view",
+        ".//{*}variables/{*}stock",
+        ".//{*}variables/{*}aux",
+    ):
         assert original.find(path).attrib.items() <= saved.find(path).attrib.items()
     for tag in ("stock", "group"):
         path = f".//{{*}}view/{{*}}{tag}"
@@ -107,7 +132,9 @@ def test_simulation_and_output_settings_keep_representable_precision(dt):
     for views in (True, False):
         root = ET.fromstring(model_to_xml(model, auto_layout=False, include_views=views))
         for field in ("start", "stop", "dt"):
-            assert float(root.findtext(f"{{*}}sim_specs/{{*}}{field}")) == getattr(model.sim_specs, field)
+            assert float(root.findtext(f"{{*}}sim_specs/{{*}}{field}")) == getattr(
+                model.sim_specs, field
+            )
         if views:
             assert float(root.find(".//{*}view").get("page_width")) == model.view_page_width
 
@@ -148,10 +175,17 @@ def test_preserve_nested_source_metadata_and_reciprocal_attributes(tmp_path):
     assert any("metadata" in message for message in model.compatibility_warnings)
 
 
-@pytest.mark.parametrize("specs", [
-    "<start>NaN</start>", "<stop>Infinity</stop>", "<dt>-inf</dt>",
-    '<dt reciprocal="maybe">4</dt>', "<dt/>", "<dt>1</dt><dt>2</dt>",
-])
+@pytest.mark.parametrize(
+    "specs",
+    [
+        "<start>NaN</start>",
+        "<stop>Infinity</stop>",
+        "<dt>-inf</dt>",
+        '<dt reciprocal="maybe">4</dt>',
+        "<dt/>",
+        "<dt>1</dt><dt>2</dt>",
+    ],
+)
 def test_invalid_declared_time_settings_cannot_pass_strict_import(tmp_path, specs):
     source = tmp_path / "bad-time.xmile"
     source.write_text(f"<xmile><sim_specs>{specs}</sim_specs><model/></xmile>")

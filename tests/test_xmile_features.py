@@ -23,9 +23,7 @@ from tests.support.model_fidelity import unsupported_xml_signature
 _CORPUS = Path(__file__).parent / "fixtures" / "external_corpus" / "sdxorg"
 _ARRAY = _CORPUS / "samples" / "arrays" / "a2a" / "a2a.stmx"
 _ARRAY_GF = _CORPUS / "samples" / "arrays" / "non-a2a" / "non-a2a-gf.stmx"
-_NESTED = (
-    _CORPUS / "samples" / "bpowers-hares_and_lynxes_modules" / "model.stmx"
-)
+_NESTED = _CORPUS / "samples" / "bpowers-hares_and_lynxes_modules" / "model.stmx"
 _SIR = _CORPUS / "samples" / "SIR" / "SIR.stmx"
 
 
