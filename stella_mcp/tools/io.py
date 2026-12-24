@@ -14,6 +14,7 @@ from mcp.types import Tool
 
 from ..layout_quality import layout_report_to_dict, layout_warning_suffix
 from ..model_snapshot import model_to_summary, template_info_to_dict
+from ..publication import staged_output
 from ..render_svg import render_model_svg
 from ..templates import get_template_info, load_template_model, save_user_template
 from ..templates import list_templates as list_available_templates
@@ -190,13 +191,6 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "items": {"type": "string"},
                         "description": "Optional tags for discovery/filtering",
                     },
-                    "overwrite": {
-                        "type": "boolean",
-                        "description": (
-                            "Whether to overwrite an existing user template with the same name"
-                        ),
-                        "default": False,
-                    },
                 },
                 "required": ["template_name"],
             },
@@ -216,13 +210,16 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         filepath = Path(arguments["filepath"])
         if not filepath.suffix:
             filepath = filepath.with_suffix(".stmx")
-        xml_content = model.to_xml(
-            for_stella=filepath.suffix.lower() == ".stmx",
-            auto_layout=arguments.get("auto_layout", True),
-            resolve_layout_violations=arguments.get("resolve_layout_violations", False),
-            compat_mode=arguments.get("compat_mode", "permissive"),
-        )
-        filepath.write_text(xml_content, encoding="utf-8")
+        with staged_output(filepath, arguments.get("overwrite", False)) as output:
+            filepath = output.path
+            xml_content = model.to_xml(
+                for_stella=filepath.suffix.lower() == ".stmx",
+                auto_layout=arguments.get("auto_layout", True),
+                resolve_layout_violations=arguments.get("resolve_layout_violations", False),
+                compat_mode=arguments.get("compat_mode", "permissive"),
+            )
+            with output.open_text() as stream:
+                stream.write(xml_content)
         warning_suffix = compat_warning_suffix(model.last_export_warnings)
         layout_suffix = layout_warning_suffix(model.last_layout_result)
         return success_result(
@@ -238,23 +235,24 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
     @register("render_diagram")
     def _handle_render_diagram(arguments: dict[str, Any]) -> ToolResponse:
         model_id, model = get_model(arguments.get("model_id"))
-        if arguments.get("auto_layout", True):
-            model._auto_layout()
-            if model.modules:
-                model.auto_place_module_boxes(only_missing=True)
-        else:
-            model._recalculate_flow_points()
-            model._calculate_connector_angles()
-            model._position_orphan_flows()
-        svg = render_model_svg(model)
-        result: dict[str, Any] = {"model_id": model_id, "svg": svg, "filepath": None}
-        filepath = arguments.get("filepath")
-        if filepath:
-            path = Path(filepath)
-            if not path.suffix:
-                path = path.with_suffix(".svg")
-            path.write_text(svg, encoding="utf-8")
-            result["filepath"] = str(path)
+        path = Path(arguments["filepath"]) if "filepath" in arguments else None
+        if path and not path.suffix:
+            path = path.with_suffix(".svg")
+        with staged_output(path, arguments.get("overwrite", False)) as output:
+            if arguments.get("auto_layout", True):
+                model._auto_layout()
+                if model.modules:
+                    model.auto_place_module_boxes(only_missing=True)
+            else:
+                model._recalculate_flow_points()
+                model._calculate_connector_angles()
+                model._position_orphan_flows()
+            svg = render_model_svg(model)
+            result: dict[str, Any] = {"model_id": model_id, "svg": svg, "filepath": None}
+            if output:
+                with output.open_text() as stream:
+                    stream.write(svg)
+                result["filepath"] = str(output.path)
         suffix = f" -> {result['filepath']}" if result["filepath"] else ""
         return success_result(
             (

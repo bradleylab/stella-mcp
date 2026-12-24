@@ -40,6 +40,7 @@ from .mcp_resources import (
     read_resource_content,
 )
 from .model_types import GRAPHICAL_FUNCTION_TYPES
+from .publication import publication
 from .session_store import (
     LEGACY_WORKSPACE_ID,
     SessionDeleteResult,
@@ -118,9 +119,7 @@ def get_model(model_id: str | None = None) -> tuple[str, StellaModel]:
 
 def _get_model_for_read(model_id: str | None = None) -> tuple[str, StellaModel]:
     """An explicit inspection must not select the target of the next edit."""
-    if model_id is None:
-        return get_model()
-    return model_id, _workspace_store.lookup(_active_workspace_id(), model_id)
+    return _workspace_store.snapshot(_active_workspace_id(), model_id)
 
 
 def _lookup_value(name: str, value: Any) -> float:
@@ -262,8 +261,8 @@ def _check_call_arguments(name: str, args: dict[str, Any]) -> None:
         not isinstance(args["model_id"], str) or not args["model_id"].strip()
     ):
         raise ValueError("model_id must be a non-empty string")
-    if name == "save_model" and "overwrite" in args:
-        raise ValueError("save_model does not support overwrite; use a new filepath")
+    if "filepath" in args and (not isinstance(args["filepath"], str) or not args["filepath"].strip()):
+        raise ValueError("filepath must be a non-empty string")
 
 
 def _register_tool_handler(name: str):
@@ -325,6 +324,29 @@ def _resolve_workspace(
     return supplied
 
 
+async def _run_tool(
+    name: str, handler: ToolHandler, args: dict, workspace_id: str | None,
+) -> CallToolResult:
+    with publication() as pending:
+        response = handler(args)
+        result = response if isinstance(response, CallToolResult) else CallToolResult(content=response)
+        if result.is_error:
+            return result
+        if pending.commit:
+            outputs = pending.describe()
+            result.structured_content["outputs"] = outputs
+            result.content[0].text += "\n" + "\n".join(
+                f"{item['action'].capitalize()}: {item['path']}" for item in outputs
+            )
+        _validate_success_result(name, result)
+        if pending.commit:
+            # Process pending cancellation before the synchronous commit decision.
+            await asyncio.sleep(0)
+            _workspace_store.require(workspace_id)
+            pending.commit()
+        return result
+
+
 async def call_tool(
     name: str,
     arguments: dict[str, Any] | None,
@@ -363,7 +385,7 @@ async def call_tool(
             args.pop("workspace_id", None)
             _check_call_arguments(name, args)
             if name in _WORKSPACE_FREE_TOOLS:
-                response = handler(args)
+                return await _run_tool(name, handler, args, None)
             else:
                 lock = _workspace_store.lock_for(workspace_id)
                 async with lock:
@@ -373,20 +395,18 @@ async def call_tool(
                     previous = state.current_model_id
                     token = _current_workspace_id.set(workspace_id)
                     try:
-                        response = handler(args)
+                        return await _run_tool(name, handler, args, workspace_id)
                     except Exception:
                         state.current_model_id = previous
                         raise
                     finally:
                         _current_workspace_id.reset(token)
-            result = (
-                response
-                if isinstance(response, CallToolResult)
-                else CallToolResult(content=response)
-            )
         if not result.is_error:
             _validate_success_result(name, result)
         return result
+    except OSError as exc:
+        code = "not_found" if isinstance(exc, FileNotFoundError) else "file_error"
+        return _error_result(code, str(exc), "user_input")
     except Exception as exc:
         code, category = _classify_error(exc)
         internal = category == "internal"

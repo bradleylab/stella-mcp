@@ -16,16 +16,13 @@ _READ_ONLY_TOOLS = {
     "validate_model",
 }
 _DESTRUCTIVE_TOOLS = {
-    "delete_model", "delete_module", "delete_variable", "save_model", "save_as_template",
+    "delete_model", "delete_module", "delete_variable",
 }
-# Optional file writes only; safe to repeat with the same arguments.
-# calibrate qualifies because differential_evolution is always seeded
-# (seed=None is rejected), so a call is deterministic given its inputs; exposing
-# an unseeded/random mode later would require moving it out of this set.
-_IDEMPOTENT_TOOLS = {
+_OUTPUT_TOOLS = {
     "calibrate", "compare_scenarios", "render_diagram", "sensitivity_analysis",
-    "simulate",
+    "simulate", "save_model", "save_as_template",
 }
+_DESTRUCTIVE_TOOLS.update(_OUTPUT_TOOLS)
 _MUTATING_TOOLS = {
     "add_aux", "add_connector", "add_flow", "add_stock", "add_to_module",
     "add_variables", "auto_place_module_boxes", "build_model", "create_model",
@@ -150,8 +147,6 @@ def _annotation_for(name: str) -> ToolAnnotations | None:
         return ToolAnnotations(read_only_hint=True)
     if name in _DESTRUCTIVE_TOOLS:
         return ToolAnnotations(read_only_hint=False, destructive_hint=True)
-    if name in _IDEMPOTENT_TOOLS:
-        return ToolAnnotations(read_only_hint=False, idempotent_hint=True)
     if name in _MUTATING_TOOLS:
         return ToolAnnotations(read_only_hint=False, destructive_hint=False)
     return None
@@ -160,6 +155,15 @@ def _annotation_for(name: str) -> ToolAnnotations | None:
 def _apply_tool_annotations(tools: list[Tool]) -> list[Tool]:
     for tool in tools:
         tool.annotations = _annotation_for(tool.name)
+        if tool.name in _OUTPUT_TOOLS:
+            tool.input_schema["properties"]["overwrite"] = {
+                "type": "boolean", "default": False,
+                "description": "Replace existing files only after confirming the destination.",
+            }
+            tool.description += (
+                " Files are create-only by default. Confirm the final path before setting "
+                "overwrite=true; never retry automatically."
+            )
     return tools
 
 

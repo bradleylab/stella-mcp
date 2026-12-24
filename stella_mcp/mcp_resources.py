@@ -22,6 +22,7 @@ from mcp.types import GetPromptResult, Prompt, PromptArgument, PromptMessage, Re
 from .model import StellaModel
 from .session_store import LEGACY_WORKSPACE_ID, SessionModelEntry, WorkspaceStore
 from .templates import list_templates as list_available_templates
+from .templates import read_template_xml
 from .xmile_export import stella_constraint_warning
 
 _TEMPLATE_SCHEME = "stella://templates/"
@@ -115,10 +116,7 @@ def read_resource_content(
         # rstrip before unquote: any literal '/' in the name is %2F-encoded,
         # so this only drops an AnyUrl-appended trailing slash.
         name = unquote(uri[len(_TEMPLATE_SCHEME):].rstrip("/"))
-        for info in list_available_templates():
-            if info.name == name:
-                return info.path.read_text(encoding="utf-8"), "application/xml"
-        raise ValueError(f"Unknown template resource '{name}'")
+        return read_template_xml(name), "application/xml"
     if uri.startswith(_MODEL_SCHEME):
         model_id = unquote(uri[len(_MODEL_SCHEME):].rstrip("/"))
         model = next(
@@ -171,7 +169,11 @@ def build_model_prompt(description: str | None) -> GetPromptResult:
         "5. If the sim extra is installed, call simulate to sanity-check the "
         "model's behavior over time.\n"
         "6. Call render_diagram to inspect the stock-and-flow layout.\n"
-        "7. Save with save_model.\n\n"
+        "7. Save with save_model to a fresh path. Never retry a write automatically "
+        "with overwrite=true. Confirm the final path before replacing any file.\n"
+        "8. Reopen with a new model_id. Preview, export and analysis do not select "
+        "the next edit target. Pass model_id on edits. Repair imported conflicts "
+        "using the exact name, then validate again.\n\n"
         "Identify the stocks (accumulations), flows (rates of change), and "
         "auxiliaries (parameters and intermediate calculations) before "
         "calling build_model."

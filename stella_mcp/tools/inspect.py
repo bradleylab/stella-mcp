@@ -7,7 +7,6 @@ splitting that surface would add indirection without isolating more behavior.
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from mcp.types import TextContent, Tool
@@ -353,8 +352,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
 
     @register("get_model_xml")
     def _handle_get_model_xml(arguments: dict[str, Any]) -> ToolResponse:
-        model_id, model = get_model(arguments.get("model_id"))
-        preview = copy.deepcopy(model)
+        model_id, preview = get_model(arguments.get("model_id"))
         xml = preview.to_xml(
             for_stella=True,
             auto_layout=arguments.get("auto_layout", True),

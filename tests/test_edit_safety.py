@@ -227,12 +227,37 @@ def test_missing_input_names_the_field(call):
     assert "initial_value" in result.content[0].text
 
 
-def test_unsupported_overwrite_flag_does_not_replace_file(call, tmp_path):
+@pytest.mark.parametrize("tool,suffix", [("save_model", ".stmx"), ("render_diagram", ".svg")])
+def test_only_explicit_replacement_and_nonselecting_export(call, tmp_path, tool, suffix):
+    path = tmp_path / ("saved" + suffix)
+    args = {"model_id": "a", "filepath": str(tmp_path / "saved")}
+    first = call(tool, **args)
+    assert not first.is_error
+    assert first.structured_content["outputs"] == [{"path": str(path), "action": "created"}]
+    assert str(path) in first.content[0].text
+    path.write_text("preserve me")
+    for flags in ({}, {"overwrite": False}, {"overwrite": "true"}, {"overwrite": 1}):
+        refused = call(tool, **args, **flags)
+        assert refused.is_error and "outputs" not in refused.structured_content
+        assert path.read_text() == "preserve me"
+    second = call(tool, **args, overwrite=True)
+    assert second.structured_content["outputs"] == [{"path": str(path), "action": "replaced"}]
+    assert path.read_text() != "preserve me"
+    assert call("list_variables").structured_content["model_id"] == "b"
+    assert not call("delete_model", model_id="b").is_error
+    assert not call(tool, **args, overwrite=True).is_error
+    assert call("add_aux", name="Other", equation="1").is_error
+
+
+def test_invalid_response_never_publishes(call, tmp_path, monkeypatch):
+    def fail(*args):
+        raise ValueError("response mismatch")
+
     path = tmp_path / "saved.stmx"
-    path.write_text("preserve me", encoding="utf-8")
-    denied = call("save_model", filepath=str(path), overwrite=False)
-    assert denied.structured_content["error"]["code"] == "invalid_input"
-    assert path.read_text(encoding="utf-8") == "preserve me"
+    monkeypatch.setattr(server, "_validate_success_result", fail)
+    result = call("save_model", model_id="a", filepath=str(path))
+    assert result.is_error
+    assert not path.exists() and not list(tmp_path.iterdir())
 
 
 def test_invalid_module_addition_leaves_members_unchanged():

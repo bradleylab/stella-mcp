@@ -428,6 +428,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             max_points=arguments.get("max_points", 101),
             include=arguments.get("include"),
             save_results_csv=arguments.get("save_results_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         finals = ", ".join(
             f"{series['name']}={series['summary']['final']}"
@@ -450,6 +451,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             include=arguments.get("include"),
             max_points=arguments.get("max_points", 101),
             save_comparison_csv=arguments.get("save_comparison_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         lines = []
         for scenario in result["scenarios"]:
@@ -482,6 +484,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             max_runs=arguments.get("max_runs", 200),
             include_series=arguments.get("include_series", False),
             save_sweep_csv=arguments.get("save_sweep_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         ranked = sorted(
             result["parameters"],
@@ -525,6 +528,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             seed=arguments.get("seed", 0),
             return_fit_series=arguments.get("return_fit_series", False),
             save_fit_csv=arguments.get("save_fit_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         fitted = ", ".join(
             f"{parameter['name']}={parameter['fitted']:.4g}"

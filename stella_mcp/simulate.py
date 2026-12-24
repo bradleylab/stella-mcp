@@ -18,6 +18,7 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
+from .publication import staged_output
 from .xmile import StellaModel
 from .xmile_export import model_to_xml
 from .xmile_features import ensure_supported_for_simulation
@@ -208,6 +209,13 @@ def simulation_backend_metadata(model: StellaModel, results: Any = None) -> dict
     }
 
 
+def check_simulation_model(model: StellaModel) -> None:
+    """Reject unsupported semantics before loading any optional dependencies."""
+    ensure_supported_for_simulation(model.xmile_feature_report)
+    if collisions := model.identifier_collisions():
+        raise ValueError(" ".join(collisions))
+
+
 @contextmanager
 def _compile_runner(model: StellaModel):
     """Compile ``model`` into a PySD runner once, yielding the runner.
@@ -216,10 +224,7 @@ def _compile_runner(model: StellaModel):
     the last run: PySD retains overrides, and independent cases need
     ``runner.run(reload=True, ...)`` to restore the original equations.
     """
-    ensure_supported_for_simulation(model.xmile_feature_report)
-    collisions = model.identifier_collisions()
-    if collisions:
-        raise ValueError(" ".join(collisions))
+    check_simulation_model(model)
     pysd = _import_pysd()
     import numpy as np
 
@@ -303,6 +308,8 @@ def run_simulation(
     max_points: int = DEFAULT_MAX_POINTS,
     include: list[str] | None = None,
     save_results_csv: str | None = None,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Run the model through PySD and return downsampled, summarized series.
 
@@ -319,6 +326,8 @@ def run_simulation(
         Variables to report. Defaults to all stocks.
     save_results_csv : str, optional
         Write the full (non-downsampled) results table to this CSV path.
+    overwrite : bool
+        Allow replacing an existing CSV. Defaults to create only.
     """
     if max_points < 2:
         raise ValueError("max_points must be >= 2")
@@ -326,27 +335,28 @@ def run_simulation(
     resolved_overrides = resolve_overrides(model, overrides)
     report_keys = resolve_report_keys(model, include)
 
-    with _compile_runner(model) as runner:
+    with staged_output(save_results_csv, overwrite) as output, _compile_runner(model) as runner:
         results = runner.run(params=resolved_overrides or None)
 
-    if save_results_csv:
-        results.to_csv(save_results_csv, index_label="time")
+        series, series_warnings = summarize_run(results, report_keys, model, max_points)
+        backend = simulation_backend_metadata(model, results)
+        backend["warnings"].extend(stock_override_warnings(model, resolved_overrides))
 
-    series, series_warnings = summarize_run(results, report_keys, model, max_points)
-    backend = simulation_backend_metadata(model, results)
-    backend["warnings"].extend(stock_override_warnings(model, resolved_overrides))
+        if output is not None:
+            with output.open_text() as handle:
+                results.to_csv(handle, index_label="time")
 
-    return {
-        "backend": backend,
-        "sim_specs": {
-            "start": model.sim_specs.start,
-            "stop": model.sim_specs.stop,
-            "dt": model.sim_specs.dt,
-            "method": model.sim_specs.method,
-            "time_units": model.sim_specs.time_units,
-        },
-        "overrides": resolved_overrides,
-        "warnings": backend["warnings"] + series_warnings,
-        "series": series,
-        "csv_path": save_results_csv,
-    }
+        return {
+            "backend": backend,
+            "sim_specs": {
+                "start": model.sim_specs.start,
+                "stop": model.sim_specs.stop,
+                "dt": model.sim_specs.dt,
+                "method": model.sim_specs.method,
+                "time_units": model.sim_specs.time_units,
+            },
+            "overrides": resolved_overrides,
+            "warnings": backend["warnings"] + series_warnings,
+            "series": series,
+            "csv_path": str(output.path) if output is not None else None,
+        }

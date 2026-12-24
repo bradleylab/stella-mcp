@@ -10,7 +10,6 @@ import pytest
 from stella_mcp import server as server_mod
 from stella_mcp.tool_schemas import (
     _DESTRUCTIVE_TOOLS,
-    _IDEMPOTENT_TOOLS,
     _MUTATING_TOOLS,
     _READ_ONLY_TOOLS,
     build_tool_definitions,
@@ -69,10 +68,10 @@ _ANNOTATION_FIELDS = (
     "idempotent_hint",
     "open_world_hint",
 )
-_TOOL_CATALOG_SHA256_0_14_2 = "92f822414b8c133d21fac45c917eed610b7ccadacdbc55bcea48cb4522622ea6"
+_TOOL_CATALOG_SHA256 = "11f73303de9c1fe57876e52d9f8e4b2c3042692d9efea8c6bc2d11fb730dac40"
 
 
-def test_tool_catalog_matches_0_14_snapshot():
+def test_tool_catalog_keeps_0_14_names_and_matches_current_snapshot():
     tools = build_tool_definitions()
     payload = [
         {
@@ -92,7 +91,7 @@ def test_tool_catalog_matches_0_14_snapshot():
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
     assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14
-    assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256_0_14_2
+    assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256
 
 
 def test_modern_catalog_requires_workspace_only_for_stateful_tools():
@@ -116,13 +115,13 @@ def test_annotation_sets_partition_all_tools():
     """Every tool must be categorized — a new tool with no annotation
     decision fails this test."""
     all_names = {t.name for t in build_tool_definitions()}
-    categorized = _READ_ONLY_TOOLS | _DESTRUCTIVE_TOOLS | _IDEMPOTENT_TOOLS | _MUTATING_TOOLS
+    categorized = _READ_ONLY_TOOLS | _DESTRUCTIVE_TOOLS | _MUTATING_TOOLS
     assert categorized == all_names, (
         f"uncategorized: {all_names - categorized}; "
         f"unknown in policy: {categorized - all_names}"
     )
     # Sets must be mutually exclusive.
-    sets = [_READ_ONLY_TOOLS, _DESTRUCTIVE_TOOLS, _IDEMPOTENT_TOOLS, _MUTATING_TOOLS]
+    sets = [_READ_ONLY_TOOLS, _DESTRUCTIVE_TOOLS, _MUTATING_TOOLS]
     for i, a in enumerate(sets):
         for b in sets[i + 1:]:
             assert not (a & b), f"overlap: {a & b}"
@@ -157,12 +156,16 @@ def test_read_only_tools_are_annotated_read_only():
 
 def test_destructive_and_idempotent_hints():
     tools = {t.name: t for t in build_tool_definitions()}
-    assert {"save_model", "save_as_template"} <= _DESTRUCTIVE_TOOLS
+    writers = {"save_model", "save_as_template", "render_diagram", "calibrate",
+               "sensitivity_analysis", "compare_scenarios", "simulate"}
+    assert writers <= _DESTRUCTIVE_TOOLS
     for name in _DESTRUCTIVE_TOOLS:
         assert tools[name].annotations.destructive_hint is True
         assert tools[name].annotations.read_only_hint is False
-    for name in _IDEMPOTENT_TOOLS:
-        assert tools[name].annotations.idempotent_hint is True
+    for name in writers:
+        assert tools[name].annotations.idempotent_hint is not True
+        flag = tools[name].input_schema["properties"]["overwrite"]
+        assert flag["type"] == "boolean" and flag["default"] is False
 
 
 def test_get_model_xml_is_read_only_in_practice(monkeypatch):

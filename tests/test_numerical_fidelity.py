@@ -409,7 +409,7 @@ def test_constraint_advisory_follows_file_format(tmp_path, mode):
     for name in ("native.STMX", "default"):
         transfer("save_model", name, False)
         transfer("read_model", name if "." in name else name + ".stmx", False)
-        transfer("save_model", "safe.xmile", False)
+        transfer("save_model", f"{name}-safe.xmile", False)
 
 
 @pytest.mark.parametrize("global_default", [True, False])

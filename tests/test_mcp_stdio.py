@@ -126,12 +126,26 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             )
             assert saved.is_error is False
             assert output_path.exists()
+            assert saved.structured_content["outputs"] == [
+                {"path": str(output_path.resolve()), "action": "created"}
+            ]
 
             loaded = await client.call_tool(
                 "read_model",
                 {"filepath": str(output_path), "model_id": "stdio_roundtrip", **workspace},
             )
             assert loaded.is_error is False
+
+            same_path = {"model_id": "stdio_growth", "filepath": str(output_path), **workspace}
+            original = output_path.read_bytes()
+            for flags in ({}, {"overwrite": False}, {"overwrite": "true"}):
+                denied = await client.call_tool("save_model", same_path | flags)
+                assert denied.is_error
+                assert output_path.read_bytes() == original
+            replaced = await client.call_tool("save_model", same_path | {"overwrite": True})
+            assert replaced.structured_content["outputs"][0]["action"] == "replaced"
+            duplicate = await client.call_tool("read_model", same_path)
+            assert duplicate.is_error and "already exists" in duplicate.content[0].text
 
             inspected = await client.call_tool(
                 "inspect_model", {"model_id": "stdio_growth", **workspace}

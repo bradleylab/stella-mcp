@@ -14,6 +14,7 @@ import csv
 import math
 from typing import Any
 
+from .publication import Output, staged_output
 from .simulate import (
     DEFAULT_MAX_POINTS,
     _compile_runner,
@@ -107,7 +108,7 @@ def _resolve_scenarios(
 
 
 def _write_comparison_csv(
-    path: str,
+    output: Output,
     model: StellaModel,
     report_keys: list[str],
     base_results: Any,
@@ -135,7 +136,8 @@ def _write_comparison_csv(
             f"duplicate CSV column '{duplicate}'; check included variables and "
             "scenario names ('baseline' is reserved in CSV output)"
         )
-    table.to_csv(path, index_label="time")
+    with output.open_text() as handle:
+        table.to_csv(handle, index_label="time")
 
 
 def compare_scenarios(
@@ -145,6 +147,8 @@ def compare_scenarios(
     include: list[str] | None = None,
     max_points: int = DEFAULT_MAX_POINTS,
     save_comparison_csv: str | None = None,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Run several named override sets against a baseline and report divergence.
 
@@ -164,6 +168,8 @@ def compare_scenarios(
         Maximum points per returned series (first and last always kept).
     save_comparison_csv : str, optional
         Write a wide (variable × scenario) results table to this CSV path.
+    overwrite : bool
+        Allow replacing an existing CSV. Defaults to create only.
 
     Returns a dict with ``sim_specs``, the ``baseline`` run, and per-scenario
     ``series`` + ``delta_vs_baseline`` (final/max absolute and final percent).
@@ -173,8 +179,13 @@ def compare_scenarios(
 
     resolved_baseline, resolved_scenarios = _resolve_scenarios(model, scenarios, baseline)
     report_keys = resolve_report_keys(model, include)
+    if save_comparison_csv is not None and any(name == "baseline" for name, _ in resolved_scenarios):
+        raise ValueError("duplicate CSV column: 'baseline' is reserved in CSV output")
 
-    with _compile_runner(model) as runner:
+    with (
+        staged_output(save_comparison_csv, overwrite) as output,
+        _compile_runner(model) as runner,
+    ):
         base_results = runner.run(params=resolved_baseline or None)
         backend = simulation_backend_metadata(model, base_results)
         base_warnings = backend["warnings"] + stock_override_warnings(model, resolved_baseline)
@@ -187,7 +198,7 @@ def compare_scenarios(
             # The baseline is a reference, not a set of defaults for each case.
             results = runner.run(params=overrides or None, reload=True)
             series, warnings = summarize_run(results, report_keys, model, max_points)
-            if save_comparison_csv:
+            if output is not None:
                 scenario_results.append((name, results))
             scenario_payload.append({
                 "name": name,
@@ -197,28 +208,26 @@ def compare_scenarios(
                 "warnings": stock_override_warnings(model, overrides) + warnings,
             })
 
-    if save_comparison_csv:
-        _write_comparison_csv(
-            save_comparison_csv, model, report_keys, base_results, scenario_results
-        )
+        if output is not None:
+            _write_comparison_csv(output, model, report_keys, base_results, scenario_results)
 
-    return {
-        "backend": backend,
-        "sim_specs": {
-            "start": model.sim_specs.start,
-            "stop": model.sim_specs.stop,
-            "dt": model.sim_specs.dt,
-            "method": model.sim_specs.method,
-            "time_units": model.sim_specs.time_units,
-        },
-        "baseline": {
-            "overrides": resolved_baseline,
-            "series": base_series,
-            "warnings": base_warnings + base_series_warnings,
-        },
-        "scenarios": scenario_payload,
-        "csv_path": save_comparison_csv,
-    }
+        return {
+            "backend": backend,
+            "sim_specs": {
+                "start": model.sim_specs.start,
+                "stop": model.sim_specs.stop,
+                "dt": model.sim_specs.dt,
+                "method": model.sim_specs.method,
+                "time_units": model.sim_specs.time_units,
+            },
+            "baseline": {
+                "overrides": resolved_baseline,
+                "series": base_series,
+                "warnings": base_warnings + base_series_warnings,
+            },
+            "scenarios": scenario_payload,
+            "csv_path": str(output.path) if output is not None else None,
+        }
 
 
 # =============================================================================
@@ -400,10 +409,10 @@ def _validate_output(
     return key, metric, threshold
 
 
-def _write_sweep_csv(path: str, metric: str, rows: list[tuple[str, float, float | None]]) -> None:
+def _write_sweep_csv(output: Output, metric: str, rows: list[tuple[str, float, float | None]]) -> None:
     """Write the long sweep table (parameter, value, metric) as CSV (stdlib —
     no pandas needed for this shape)."""
-    with open(path, "w", newline="", encoding="utf-8") as handle:
+    with output.open_text() as handle:
         writer = csv.writer(handle)
         writer.writerow(["parameter", "value", metric])
         for name, value, metric_value in rows:
@@ -419,6 +428,8 @@ def sensitivity_analysis(
     include_series: bool = False,
     save_sweep_csv: str | None = None,
     max_points: int = DEFAULT_MAX_POINTS,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """One-at-a-time parameter sensitivity of a single output metric.
 
@@ -448,6 +459,8 @@ def sensitivity_analysis(
         Also attach each run's downsampled output series to its point.
     save_sweep_csv : str, optional
         Write the long (parameter, value, metric) table to this CSV path.
+    overwrite : bool
+        Allow replacing an existing CSV. Defaults to create only.
     """
     if mode != "oat":
         raise ValueError(
@@ -470,7 +483,7 @@ def sensitivity_analysis(
     report_keys = [output_key]
     csv_rows: list[tuple[str, float, float | None]] = []
 
-    with _compile_runner(model) as runner:
+    with staged_output(save_sweep_csv, overwrite) as csv_output, _compile_runner(model) as runner:
         base_results = runner.run(params=None)
         backend = simulation_backend_metadata(model, base_results)
         warnings = backend["warnings"].copy()
@@ -522,17 +535,18 @@ def sensitivity_analysis(
                 "warnings": param_warnings,
             })
 
-    if save_sweep_csv:
-        _write_sweep_csv(save_sweep_csv, metric, csv_rows)
+        if csv_output is not None:
+            _write_sweep_csv(csv_output, metric, csv_rows)
 
-    output_payload: dict[str, Any] = {"variable": output_display, "metric": metric}
-    if metric == "time_to_threshold":
-        output_payload["threshold"] = threshold
-    return {
-        "backend": backend,
-        "output": output_payload,
-        "baseline": {"overrides": {}, "metric_value": baseline_metric},
-        "parameters": param_payload,
-        "total_runs": total_runs,
-        "warnings": warnings,
-    }
+        output_payload: dict[str, Any] = {"variable": output_display, "metric": metric}
+        if metric == "time_to_threshold":
+            output_payload["threshold"] = threshold
+        return {
+            "backend": backend,
+            "output": output_payload,
+            "baseline": {"overrides": {}, "metric_value": baseline_metric},
+            "parameters": param_payload,
+            "total_runs": total_runs,
+            "warnings": warnings,
+            "csv_path": str(csv_output.path) if csv_output is not None else None,
+        }

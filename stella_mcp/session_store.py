@@ -9,6 +9,7 @@ whose existing tool calls do not include that argument.
 from __future__ import annotations
 
 import asyncio
+import copy
 import time
 import uuid
 from collections import OrderedDict
@@ -151,6 +152,13 @@ class WorkspaceStore:
             raise ValueError(f"Unknown model_id '{resolved_id}' for this workspace")
         state.current_model_id = resolved_id
         return resolved_id, model
+
+    def snapshot(self, workspace_id: str, model_id: str | None) -> tuple[str, StellaModel]:
+        """Resolve without selecting, and isolate computed layout and export state."""
+        key = model_id or self.require(workspace_id).current_model_id
+        if not key:
+            raise ValueError("No model created in this workspace. Use create_model first.")
+        return key, copy.deepcopy(self.lookup(workspace_id, key))
 
     def lookup(self, workspace_id: str, model_id: str) -> StellaModel:
         """Return a named model without changing the workspace's current pointer."""

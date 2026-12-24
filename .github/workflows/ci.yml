@@ -8,6 +8,19 @@ permissions:
   contents: read
 
 jobs:
+  file-safety:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.12"
+      - run: uv run --locked --extra dev --extra sim python -m pytest tests/test_publication.py tests/test_template_recovery.py tests/test_csv_publication.py tests/test_edit_safety.py
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -72,7 +85,7 @@ jobs:
           uv run --locked --with "mcp==$MCP_FLOOR" --extra dev python -m pytest
 
   package:
-    needs: [test, test-sim, test-mcp-floor]
+    needs: [test, test-sim, test-mcp-floor, file-safety]
     uses: ./.github/workflows/release-build.yml
     with:
       ref: ${{ github.sha }}

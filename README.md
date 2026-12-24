@@ -59,6 +59,26 @@ client uses, then restart the client.
 - **Locked checkout:** After updating the checkout, run `uv sync --locked`.
   Include `--extra sim` or `--extra dev` for each extra you use.
 
+### Migrating from 0.14.2 to 0.15
+
+- **Use a new path by default.** `save_model`, `render_diagram`, `save_as_template`
+  and the optional CSV outputs of all four analysis tools refuse to replace
+  existing files. Check the full destination, including the default `.stmx` or
+  `.svg` extension. Set `"overwrite": true` only when the user confirms
+  replacement. Never retry automatically. On 0.14.2, `save_model` rejects
+  this flag and otherwise replaces files, so use a fresh path on that version.
+  A successful write reports each final path and whether it was created or
+  replaced. A template's model and metadata are one output set. If recovery
+  fails, preserve the files and follow the error message before trying again.
+- **Target edits explicitly.** If B is current, inspecting, rendering, exporting
+  or simulating A leaves B current. Pass `"model_id": "A"` on the edit itself.
+  Deleting B leaves no current model. Opening or creating a model still selects it.
+- **Resolve naming conflicts.** New names must be distinct across variables and
+  named lookups. Case, spaces, newlines and repeated underscores can make two
+  spellings equivalent. For separate imported declarations, use the exact name
+  to rename one, check its references and validate again. If the import says a
+  declaration could not be retained, correct the original file and reimport.
+
 ## Configuration
 
 ### Via uvx (no install required)
@@ -133,7 +153,7 @@ For a new model:
 3. Fix validation errors with `update_*`, `rename_variable`, or `delete_variable`.
 4. Extend incrementally with `add_variables` (batch) or the single-add tools.
 5. `simulate` to sanity-check behavior (requires the `sim` extra).
-6. Save with `save_model`.
+6. Save to a fresh path with `save_model`, then reopen with a new `model_id`.
 
 For imported models:
 
@@ -198,13 +218,13 @@ Notes:
   optional.
 - Tools accept optional `model_id` so one workspace can manage multiple models safely.
 - `create_model` and `read_model` set the workspace's current `model_id` and return it.
-- Inspection tools leave the current model unchanged. Simulations and analyses
-  can still select a model. Pass `model_id` explicitly when editing across models.
+- Inspections, previews, saves, resource reads and analyses leave the current
+  model unchanged. Pass `model_id` explicitly when editing across models.
 - Omit unused optional inputs such as `model_id`, `stocks`, `flows` and Boolean
   flags. Sending `null` for these fields returns an input error.
 - Use JSON booleans for flags such as `force` and `overwrite`, not strings.
-  `save_model` replaces an existing file at the specified path. Choose a new
-  path to keep the original. The `overwrite` flag applies to `save_as_template` only.
+  Output paths must be regular files, not symlinks. A calibration fit CSV
+  cannot replace its observation file, even through another name.
 - When adding or updating a flow or auxiliary, supply `graphical_function`
   with `ypts` and exactly one non-null domain (`xscale` or `xpts`). You can
   pass a lookup from `list_variables` directly back to `update_flow` or
@@ -697,8 +717,8 @@ Beyond tools, the server exposes MCP-native affordances:
 - **Tool annotations.** Every tool carries hints (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`) so clients can manage permissions and
   parallelize read-only calls. Inspection tools (`inspect_model`,
-  `validate_model`, `list_*`, `get_model_xml`) are read-only. Deletion tools,
-  `save_model`, and `save_as_template` are marked destructive.
+  `validate_model`, `list_*`, `get_model_xml`) are read-only. Deletion tools
+  and all seven tools that can write files are marked destructive.
 - **Resources.** Templates and workspace models are readable as resources:
   - `stella://templates/{name}` — a built-in or user template's `.stmx`
   - `stella://workspaces/{workspace_id}/models/{model_id}` — an explicit
@@ -753,9 +773,9 @@ The `validate_model` tool checks for:
   Editing supported variables does not guarantee references inside preserved-only
   fragments are updated.
 - `strict` import/export rejects standalone lookup tables, arrays, compositional
-  module instances, additional top-level models, ambiguous case variants and
-  confirmed Stella/XMILE reserved identifiers.
-  Arrays and nested models are not implemented features in 0.14.
+  module instances, additional top-level models, conveyors, queues, instantaneous
+  flows, ambiguous identifiers and confirmed Stella/XMILE reserved identifiers.
+  Preserving XML for unsupported features does not enable their simulation.
 - Reserved names such as `beta` and `gamma` are preserved with warnings in
   permissive mode and rejected in strict mode. The built-in SIR template uses
   `transmission_rate` and `recovery_rate` so Stella does not rename them on save.
