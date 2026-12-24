@@ -208,7 +208,7 @@ def test_duplicate_override_aliases_are_rejected():
     model = StellaModel("Alias")
     model.add_stock("Stored volume", "0")
     with pytest.raises(ValueError, match="duplicate override"):
-        run_simulation(model, overrides={"Stored volume": 1, "Stored_volume": 2})
+        run_simulation(model, overrides={"Stored volume": 1, "STORED__volume": 2})
 
 
 def test_stock_override_and_off_grid_endpoint_are_disclosed():

@@ -54,6 +54,11 @@ def test_read_preserves_implicit_edit_target(call, tool):
     assert call("list_variables").structured_content["model_id"] == "a"
 
 
+def test_failed_identifier_edit_preserves_selection(call):
+    assert call("add_aux", model_id="a", name="tank", equation="1").is_error
+    assert call("list_variables").structured_content["model_id"] == "b"
+
+
 @pytest.mark.parametrize("bad", [
     {"ypts": "12"}, {"ypts": {"1": 0, "2": 0}}, {"ypts": [False, True]},
     {"xpts": [0, None]}, {"xpts": [0, 10**400]}, {"yscale": {"min": False, "max": 2}},

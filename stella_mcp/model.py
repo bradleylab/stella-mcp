@@ -4,7 +4,11 @@ import math
 import uuid
 
 from stella_mcp import layout_pipeline, model_layout, xmile_export
-from stella_mcp.equation_parser import extract_variable_references, replace_identifier
+from stella_mcp.equation_parser import (
+    extract_variable_references,
+    identifier_key,
+    replace_identifier,
+)
 from stella_mcp.layout import BoundingBox
 from stella_mcp.model_types import (
     DEFAULT_VIEW_FONT_POINTS,
@@ -40,6 +44,12 @@ class StellaModel:
     def __init__(self, name: str = "Untitled"):
         self.name = name
         self.uuid = str(uuid.uuid4())
+        self.source_uuid: str | None = None
+        self.source_vendor_xml: str | None = None
+        self.source_product_xml: str | None = None
+        self.xml_section_attrs: dict[str, dict[str, str]] = {}
+        self.incomplete_declarations: list[str] = []
+        self.declaration_sites: dict[str, str] = {}
         self.sim_specs = SimSpecs()
         self.stocks: dict[str, Stock] = {}
         self.flows: dict[str, Flow] = {}
@@ -132,6 +142,16 @@ class StellaModel:
         """Convert internal name to display name (underscores to spaces)."""
         return name.replace("_", " ")
 
+    def reference_key(self, name: str) -> str:
+        """Resolve unique equivalents, but require exact spelling for a conflict."""
+        norm = self._normalize_name(name)
+        if self._has_variable(norm):
+            return norm
+        folded = identifier_key(name)
+        matches = [k for group in (self.stocks, self.flows, self.auxs)
+                   for k in group if identifier_key(k) == folded]
+        return matches[0] if len(matches) == 1 else norm
+
     def _extract_variable_refs(self, equation: str) -> set[str]:
         """Extract variable names referenced in an equation.
 
@@ -139,7 +159,7 @@ class StellaModel:
         Filters out Stella built-in functions and keywords.
         """
         refs = extract_variable_references(equation, is_declared=self._has_variable)
-        return {self._normalize_name(token) for token in refs}
+        return {self.reference_key(token) for token in refs}
 
     @staticmethod
     def _format_number(value: float) -> str:
@@ -241,8 +261,9 @@ class StellaModel:
     ) -> Flow:
         """Add a flow to the model."""
         self._validate_new_variable_name(name)
-        from_key = self._normalize_name(from_stock) if from_stock else None
-        to_key = self._normalize_name(to_stock) if to_stock else None
+        self._validate_lookup(name, graphical_function)
+        from_key = self.reference_key(from_stock) if from_stock else None
+        to_key = self.reference_key(to_stock) if to_stock else None
         if from_key is not None and from_key not in self.stocks:
             raise ValueError(f"from_stock '{from_stock}' is not a known stock")
         if to_key is not None and to_key not in self.stocks:
@@ -284,6 +305,7 @@ class StellaModel:
     ) -> Aux:
         """Add an auxiliary variable to the model."""
         self._validate_new_variable_name(name)
+        self._validate_lookup(name, graphical_function)
         aux = Aux(
             name=name,
             equation=_equation_text(equation),
@@ -298,8 +320,8 @@ class StellaModel:
 
     def add_connector(self, from_var: str, to_var: str) -> Connector:
         """Add a connector (dependency) between variables."""
-        norm_from = self._normalize_name(from_var)
-        norm_to = self._normalize_name(to_var)
+        norm_from = self.reference_key(from_var)
+        norm_to = self.reference_key(to_var)
         if not self._has_variable(norm_from):
             raise ValueError(f"Connector source '{from_var}' is not a known variable")
         if not self._has_variable(norm_to):
@@ -352,11 +374,11 @@ class StellaModel:
             if len(matches) > 1:
                 raise ValueError(f"Multiple connectors found with uid={uid}")
             connector = matches[0]
-            if from_var is not None and self._normalize_name(from_var) != connector.from_var:
+            if from_var is not None and self.reference_key(from_var) != connector.from_var:
                 raise ValueError(
                     f"Connector uid={uid} source is '{connector.from_var}', not '{from_var}'"
                 )
-            if to_var is not None and self._normalize_name(to_var) != connector.to_var:
+            if to_var is not None and self.reference_key(to_var) != connector.to_var:
                 raise ValueError(
                     f"Connector uid={uid} target is '{connector.to_var}', not '{to_var}'"
                 )
@@ -365,8 +387,8 @@ class StellaModel:
         if from_var is None or to_var is None:
             raise ValueError("Provide connector_uid, or both from_var and to_var")
 
-        norm_from = self._normalize_name(from_var)
-        norm_to = self._normalize_name(to_var)
+        norm_from = self.reference_key(from_var)
+        norm_to = self.reference_key(to_var)
         matches = [
             conn
             for conn in self.connectors
@@ -430,25 +452,49 @@ class StellaModel:
 
         return connector
 
+    def check_import_declarations(self, declarations: list[tuple[str, str]]) -> None:
+        """Record conflicts before the exact-key dictionaries discard duplicates."""
+        seen: dict[str, str] = {}
+        counts: dict[str, int] = {}
+        for kind, name in declarations:
+            counts[kind] = counts.get(kind, 0) + 1
+            site = f"{kind}[{counts[kind]}]"
+            key = self._normalize_name(name)
+            if key in seen:
+                self.incomplete_declarations.append(
+                    f"Duplicate variable name: {seen[key]} and {name!r} at {site}. "
+                    "Incomplete import; correct the original file and reimport."
+                )
+            else:
+                seen[key] = f"{name!r} at {site}"
+                self.declaration_sites[name] = site
+
+    def require_complete_import(self) -> None:
+        if self.incomplete_declarations:
+            raise ValueError("; ".join(self.incomplete_declarations))
+
+    def _declarations(self):
+        for variables in (self.stocks, self.flows, self.auxs):
+            for variable in variables.values():
+                yield variable.name, variable
+                gf = getattr(variable, "graphical_function", None)
+                if gf and gf.name and identifier_key(gf.name) != identifier_key(variable.name):
+                    yield gf.name, gf
+
     def identifier_collisions(self) -> list[str]:
         """Report ambiguous XMILE names without merging editable variables."""
         groups: dict[str, list[str]] = {}
-        for variables in (self.stocks, self.flows, self.auxs):
-            for variable in variables.values():
-                key = self._normalize_name(variable.name).casefold()
-                groups.setdefault(key, []).append(variable.name)
-                gf = getattr(variable, "graphical_function", None)
-                if gf is not None and gf.name:
-                    gf_key = self._normalize_name(gf.name).casefold()
-                    if gf_key != key:  # An inline table may carry its owner's name.
-                        groups.setdefault(gf_key, []).append(gf.name)
-        messages = []
+        for name, _ in self._declarations():
+            groups.setdefault(identifier_key(name), []).append(name)
+        messages = self.incomplete_declarations.copy()
         for names in groups.values():
             if len(names) > 1:
                 labels = ", ".join(repr(name) for name in sorted(names))
+                sites = ", ".join(self.declaration_sites.get(n, "lookup") for n in sorted(names))
                 messages.append(
-                    f"Ambiguous variable names {labels}: XMILE identifiers are case-insensitive. "
-                    "Rename the variables to distinct names and verify their references."
+                    f"Ambiguous variable names {labels} ({sites}): XMILE identifiers are "
+                    "case-insensitive. Rename the variables to distinct names and verify "
+                    "their references."
                 )
         return messages
 
@@ -466,13 +512,20 @@ class StellaModel:
             return "aux"
         return None
 
-    def _validate_new_variable_name(self, name: str):
-        """Ensure a new variable name is valid and does not collide."""
-        norm_name = self._normalize_name(name)
-        if not norm_name:
+    def _validate_new_variable_name(self, name: str, *, replacing=None):
+        """A named inline table can share its owner's name, but not another's."""
+        if not name.strip():
             raise ValueError("Variable name cannot be empty")
-        if self._has_variable(norm_name):
-            raise ValueError(f"Variable '{name}' already exists")
+        key = identifier_key(name)
+        for other, owner in self._declarations():
+            if owner is not replacing and identifier_key(other) == key:
+                raise ValueError(f"Variable '{name}' already exists as '{other}'")
+
+    def _validate_lookup(self, owner: str, gf: GraphicalFunction | None, previous=None):
+        if gf and gf.name and identifier_key(gf.name) != identifier_key(owner):
+            if previous and gf.name == previous.name:
+                return  # Editing points on an imported conflict is not a new declaration.
+            self._validate_new_variable_name(gf.name, replacing=previous)
 
     @staticmethod
     def _dedupe_preserve_order(items: list[str]) -> list[str]:
@@ -483,15 +536,18 @@ class StellaModel:
                 deduped.append(item)
         return deduped
 
-    def _replace_variable_everywhere(self, old_norm: str, new_norm: str):
+    def _replace_variable_everywhere(self, old_norm: str, new_norm: str, exact_only: bool):
         """Replace a variable identifier across model relationships and equations."""
+        def rewrite(text):
+            return replace_identifier(text, old_norm, new_norm, exact_only=exact_only)
+
         for flow in self.flows.values():
             if flow.from_stock == old_norm:
                 flow.from_stock = new_norm
             if flow.to_stock == old_norm:
                 flow.to_stock = new_norm
 
-            flow.equation = replace_identifier(flow.equation, old_norm, new_norm)
+            flow.equation = rewrite(flow.equation)
 
         for stock in self.stocks.values():
             stock.inflows = self._dedupe_preserve_order(
@@ -500,12 +556,10 @@ class StellaModel:
             stock.outflows = self._dedupe_preserve_order(
                 [new_norm if flow_name == old_norm else flow_name for flow_name in stock.outflows]
             )
-            stock.initial_value = replace_identifier(
-                stock.initial_value, old_norm, new_norm
-            )
+            stock.initial_value = rewrite(stock.initial_value)
 
         for aux in self.auxs.values():
-            aux.equation = replace_identifier(aux.equation, old_norm, new_norm)
+            aux.equation = rewrite(aux.equation)
 
         for connector in self.connectors:
             if connector.from_var == old_norm:
@@ -529,23 +583,38 @@ class StellaModel:
             raise ValueError("new_name cannot be empty")
         if '"' in new_name:
             raise ValueError("new_name cannot contain double quotes")
-        if old_norm != new_norm and self._has_variable(new_norm):
-            raise ValueError(f"Variable '{new_name}' already exists")
+        group = {"stock": self.stocks, "flow": self.flows, "aux": self.auxs}[kind]
+        variable = group[old_norm]
+        self._validate_new_variable_name(new_name, replacing=variable)
+        key = identifier_key(old_name)
+        exact = {self._normalize_name(n) for n, _ in self._declarations()
+                 if identifier_key(n) == key}
+        if len(exact) > 1:
+            references = []
+            for var in (*self.stocks.values(), *self.flows.values(), *self.auxs.values()):
+                text = var.initial_value if isinstance(var, Stock) else var.equation
+                references.extend(extract_variable_references(text, is_declared=lambda _: True))
+            for connector in self.connectors:
+                references.extend((connector.from_var, connector.to_var))
+            for module in self.modules.values():
+                references.extend(module.members)
+            for stock in self.stocks.values():
+                references.extend((*stock.inflows, *stock.outflows))
+            for token in references:
+                if identifier_key(token) == key and self._normalize_name(token) not in exact:
+                    raise ValueError(
+                        f"Ambiguous reference {token!r}; correct it to an exact spelling "
+                        "before renaming."
+                    )
+        gf = getattr(variable, "graphical_function", None)
+        if gf and gf.name and identifier_key(gf.name) == key:
+            gf.name = new_name
 
-        if kind == "stock":
-            var = self.stocks.pop(old_norm)
-            var.name = new_name
-            self.stocks[new_norm] = var
-        elif kind == "flow":
-            var = self.flows.pop(old_norm)
-            var.name = new_name
-            self.flows[new_norm] = var
-        else:
-            var = self.auxs.pop(old_norm)
-            var.name = new_name
-            self.auxs[new_norm] = var
+        del group[old_norm]
+        variable.name = new_name
+        group[new_norm] = variable
 
-        self._replace_variable_everywhere(old_norm, new_norm)
+        self._replace_variable_everywhere(old_norm, new_norm, len(exact) > 1)
         return kind, new_norm
 
     def _equation_reference_sites(self, norm_name: str) -> list[str]:
@@ -709,8 +778,12 @@ class StellaModel:
         flow = self.flows.get(norm_name)
         if flow is None:
             raise ValueError(f"Flow '{name}' does not exist")
+        if graphical_function is not None:
+            graphical_function = graphical_function.with_defaults_from(flow.graphical_function)
+            self._validate_lookup(name, graphical_function, flow.graphical_function)
         if equation is not None:
             flow.equation = _equation_text(equation)
+            flow.implicit_equation = False
         if units is not None:
             flow.units = str(units)
         if non_negative is not None:
@@ -723,7 +796,7 @@ class StellaModel:
         if x is not None or y is not None:
             flow.position_source = "user"
         if graphical_function is not None:
-            flow.graphical_function = graphical_function.with_defaults_from(flow.graphical_function)
+            flow.graphical_function = graphical_function
         return flow
 
     def update_aux(
@@ -740,6 +813,9 @@ class StellaModel:
         aux = self.auxs.get(norm_name)
         if aux is None:
             raise ValueError(f"Auxiliary '{name}' does not exist")
+        if graphical_function is not None:
+            graphical_function = graphical_function.with_defaults_from(aux.graphical_function)
+            self._validate_lookup(name, graphical_function, aux.graphical_function)
         if equation is not None:
             aux.equation = _equation_text(equation)
         if units is not None:
@@ -751,7 +827,7 @@ class StellaModel:
         if x is not None or y is not None:
             aux.position_source = "user"
         if graphical_function is not None:
-            aux.graphical_function = graphical_function.with_defaults_from(aux.graphical_function)
+            aux.graphical_function = graphical_function
         return aux
 
     def create_module(self, name: str, members: list[str] | None = None) -> Module:

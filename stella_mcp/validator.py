@@ -127,7 +127,7 @@ class ModelValidator:
             refs = self._extract_variable_references(equation)
             quoted = extract_quoted_references(equation)
             for ref in sorted(refs):
-                if self.model._normalize_name(ref) in all_vars:
+                if self.model.reference_key(ref) in all_vars:
                     continue
                 if ref in quoted:
                     # A quoted span that matches no variable may be a genuine
@@ -192,7 +192,7 @@ class ModelValidator:
         for name, flow in self.model.flows.items():
             refs = self._extract_variable_references(flow.equation)
             for ref in refs:
-                normalized = self.model._normalize_name(ref)
+                normalized = self.model.reference_key(ref)
                 if normalized in all_vars and normalized != name:
                     if (normalized, name) not in existing_connections:
                         self.errors.append(ValidationError(
@@ -206,7 +206,7 @@ class ModelValidator:
         for name, aux in self.model.auxs.items():
             refs = self._extract_variable_references(aux.equation)
             for ref in refs:
-                normalized = self.model._normalize_name(ref)
+                normalized = self.model.reference_key(ref)
                 if normalized in all_vars and normalized != name:
                     if (normalized, name) not in existing_connections:
                         self.errors.append(ValidationError(
@@ -297,7 +297,7 @@ class ModelValidator:
             refs = extract_variable_references(
                 variable.equation, is_declared=self.model._has_variable, instantaneous=True
             )
-            dependencies = {self.model._normalize_name(ref) for ref in refs} & equations.keys()
+            dependencies = {self.model.reference_key(ref) for ref in refs} & equations.keys()
             graph.add(name, *sorted(dependencies))
 
         try:
@@ -454,7 +454,7 @@ class ModelValidator:
         )
         for equation in equations:
             for ref in self._extract_variable_references(equation):
-                used.add(self.model._normalize_name(ref))
+                used.add(self.model.reference_key(ref))
         # Connector sources count as use (already normalized internal keys).
         for connector in self.model.connectors:
             used.add(connector.from_var)

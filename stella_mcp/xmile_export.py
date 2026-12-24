@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import re
 import xml.etree.ElementTree as ET
 from html import escape
 
+from . import __version__
 from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
@@ -52,6 +54,7 @@ def _xml_attr_name(self, attr_key: str) -> str:
 
 def _iter_all_extra_attrs(self):
     """Iterate over all preserved extra-attribute dictionaries."""
+    yield from self.xml_section_attrs.values()
     yield self.header_smile_extra_attrs
     yield self.sim_specs.extra_attrs
     yield self.view_extra_attrs
@@ -90,6 +93,11 @@ def _build_export_ns_prefixes(self) -> dict[str, str]:
     return prefix_by_uri
 
 
+def _attribute(value: str) -> str:
+    """Prevent XML attribute whitespace normalization from rewriting names."""
+    return escape(value).replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
+
+
 def _format_extra_attrs(
     self,
     attrs: dict[str, str],
@@ -104,7 +112,7 @@ def _format_extra_attrs(
         key = self._xml_attr_name(raw_key)
         if key in reserved:
             continue
-        rendered.append(f'{key}="{escape(attrs[raw_key])}"')
+        rendered.append(f'{key}="{_attribute(attrs[raw_key])}"')
     return (" " + " ".join(rendered)) if rendered else ""
 
 
@@ -113,13 +121,19 @@ def _append_xml_fragment(self, lines: list[str], fragment: str, indent: str):
     text = fragment.strip()
     if not text:
         return
-    for line in text.splitlines():
-        lines.append(f"{indent}{line}")
+    # Indenting every line would change multiline mixed content.
+    lines.append(f"{indent}{text}")
 
 
 def _format_number(value: float) -> str:
-    """Format numbers for XMILE with stable precision."""
-    return f"{value:.12g}"
+    """Shortest round-tripping decimal, keeping integer knots compact."""
+    if not math.isfinite(value):
+        raise ValueError("XMILE numbers must be finite")
+    return repr(value).removesuffix(".0")
+
+
+def _section_attrs(model, name: str) -> str:
+    return model._format_extra_attrs(model.xml_section_attrs.get(name, {}))
 
 
 def _dt_xml(self, dt: float | None = None) -> str:
@@ -133,10 +147,10 @@ def _dt_xml(self, dt: float | None = None) -> str:
     if dt <= 0:
         raise ValueError("sim_specs.dt must be > 0")
     reciprocal = 1.0 / dt
-    nearest = round(reciprocal)
-    if dt < 1.0 and abs(reciprocal - nearest) < 1e-9 and nearest >= 1:
-        return f'<dt reciprocal="true">{int(nearest)}</dt>'
-    return f"<dt>{self._format_number(dt)}</dt>"
+    attrs = _section_attrs(self, "dt")
+    if dt < 1.0 and reciprocal.is_integer() and 1.0 / reciprocal == dt:
+        return f'<dt reciprocal="true"{attrs}>{int(reciprocal)}</dt>'
+    return f"<dt{attrs}>{self._format_number(dt)}</dt>"
 
 
 def _add_view_styles_str(self, lines: list[str]):
@@ -200,31 +214,26 @@ def _stella_connector_points(connector) -> tuple[tuple[float, float], ...]:
     return tuple(anchored)
 
 
-def _lookup_number(value: float) -> str:
-    """Shortest round-tripping decimal, keeping integer knots compact."""
-    return repr(float(value)).removesuffix(".0")
-
-
 def _format_point_list(self, points: list[float]) -> str:
     # XMILE defines point lists as comma-separated (the sep attribute can
     # override, but readers like Stella and PySD assume the spec default).
-    return ",".join(_lookup_number(p) for p in points)
+    return ",".join(_format_number(p) for p in points)
 
 
 def _add_graphical_function_str(self, lines: list[str], gf: GraphicalFunction):
     gf.validate()  # Direct callers and mutable point lists can bypass the tool builder.
     attrs = f' type="{escape(gf.gf_type)}"' if gf.gf_type else ""
     if gf.name is not None:
-        attrs += f' name="{escape(gf.name)}"'
+        attrs += f' name="{_attribute(gf.name)}"'
     attrs += self._format_extra_attrs(gf.extra_attrs, {"type", "name"})
     lines.append(f"\t\t\t\t<gf{attrs}>")
     if gf.xpts is not None:
         lines.append(f"\t\t\t\t\t<xpts>{self._format_point_list(gf.xpts)}</xpts>")
     elif gf.xscale is not None:
-        low, high = map(_lookup_number, gf.xscale)
+        low, high = map(_format_number, gf.xscale)
         lines.append(f'\t\t\t\t\t<xscale min="{low}" max="{high}"/>')
     if gf.yscale is not None:
-        low, high = map(_lookup_number, gf.yscale)
+        low, high = map(_format_number, gf.yscale)
         lines.append(f'\t\t\t\t\t<yscale min="{low}" max="{high}"/>')
     lines.append(f"\t\t\t\t\t<ypts>{self._format_point_list(gf.ypts)}</ypts>")
     for fragment in gf.extra_children_xml:
@@ -331,8 +340,9 @@ def model_to_xml(
         include_views: Omit diagram computation and views for simulation if False.
         for_stella: Encode effective non-negative constraints as local markers.
     """
+    model.require_complete_import()
     mode = model._validate_compat_mode(compat_mode)
-    export_warnings: list[str] = []
+    export_warnings = list(model.xmile_feature_report.preservation_warnings)
 
     def compat_issue(message: str):
         if mode == "strict":
@@ -440,20 +450,26 @@ def model_to_xml(
 
     lines = []
     lines.append('<?xml version="1.0" encoding="utf-8"?>')
-    lines.append(f'<xmile version="1.0" xmlns="{XMILE_NS}" xmlns:isee="{ISEE_NS}"{ns_suffix}>')
+    root_attrs = {"version": "1.0", **model.xml_section_attrs.get("xmile", {})}
+    lines.append(f'<xmile{model._format_extra_attrs(root_attrs)} xmlns="{XMILE_NS}" xmlns:isee="{ISEE_NS}"{ns_suffix}>')
 
     # Header
-    lines.append("\t<header>")
-    smile_extra = model._format_extra_attrs(
-        model.header_smile_extra_attrs,
-        reserved_names={"version", "namespace"},
+    lines.append(f'\t<header{_section_attrs(model, "header")}>')
+    smile_attrs = {"version": "1.0", "namespace": "std, isee", **model.header_smile_extra_attrs}
+    lines.append(f'\t\t<smile{model._format_extra_attrs(smile_attrs)}/>')
+    lines.append(f'\t\t<name{_section_attrs(model, "name")}>{escape(model.name)}</name>')
+    lines.append(f'\t\t<uuid{_section_attrs(model, "uuid")}>{escape(model.uuid)}</uuid>')
+    model._append_xml_fragment(lines, model.source_vendor_xml or "<vendor>stella-mcp</vendor>", "\t\t")
+    model._append_xml_fragment(
+        lines, model.source_product_xml or f'<product version="{__version__}">stella-mcp</product>', "\t\t"
     )
-    lines.append(f'\t\t<smile version="1.0" namespace="std, isee"{smile_extra}/>')
-    lines.append(f"\t\t<name>{escape(model.name)}</name>")
-    lines.append(f"\t\t<uuid>{model.uuid}</uuid>")
-    lines.append("\t\t<vendor>isee systems, inc.</vendor>")
+    # Producer fields belong to the source. Record our writer separately, and
+    # keep its lineage when a template is instantiated with a new UUID.
+    source = ""
+    if model.source_uuid and model.source_uuid != model.uuid:
+        source = f' source_uuid="{_attribute(model.source_uuid)}"'
     lines.append(
-        '\t\t<product version="1.9.3" isee:build_number="1954" isee:saved_by_v1="true" lang="en">Stella Professional</product>'
+        f'\t\t<mcp:writer xmlns:mcp="urn:stella-mcp" version="{__version__}"{source}/>'
     )
     for fragment in model.header_extra_children_xml:
         model._append_xml_fragment(lines, fragment, "\t\t")
@@ -462,24 +478,16 @@ def model_to_xml(
     # Sim specs
     export_dt = model.sim_specs.dt if model.sim_specs.dt > 0 else 0.25
     dt_str = model._dt_xml(export_dt)
-    sim_attr_extra = model._format_extra_attrs(
-        model.sim_specs.extra_attrs,
-        reserved_names={
-            "isee:sim_duration",
-            "isee:simulation_delay",
-            "isee:restore_on_start",
-            "method",
-            "time_units",
-            "isee:instantaneous_flows",
-        },
-    )
-    lines.append(
-        f'\t<sim_specs isee:sim_duration="1.5" isee:simulation_delay="0.0015" '
-        f'isee:restore_on_start="false" method="{escape(model.sim_specs.method)}" '
-        f'time_units="{escape(model.sim_specs.time_units)}" isee:instantaneous_flows="false"{sim_attr_extra}>'
-    )
-    lines.append(f"\t\t<start>{model._format_number(model.sim_specs.start)}</start>")
-    lines.append(f"\t\t<stop>{model._format_number(model.sim_specs.stop)}</stop>")
+    sim_attrs = dict(model.sim_specs.extra_attrs)
+    if "xmile" not in model.xml_section_attrs:
+        sim_attrs.setdefault("isee:sim_duration", "1.5")
+        sim_attrs.setdefault("isee:simulation_delay", "0.0015")
+        sim_attrs.setdefault("isee:restore_on_start", "false")
+        sim_attrs.setdefault("isee:instantaneous_flows", "false")
+    sim_attrs.update(method=model.sim_specs.method, time_units=model.sim_specs.time_units)
+    lines.append(f'\t<sim_specs{model._format_extra_attrs(sim_attrs)}>')
+    lines.append(f'\t\t<start{_section_attrs(model, "start")}>{model._format_number(model.sim_specs.start)}</start>')
+    lines.append(f'\t\t<stop{_section_attrs(model, "stop")}>{model._format_number(model.sim_specs.stop)}</stop>')
     lines.append(f"\t\t{dt_str}")
     for fragment in model.sim_specs.extra_children_xml:
         model._append_xml_fragment(lines, fragment, "\t\t")
@@ -499,13 +507,13 @@ def model_to_xml(
         model._append_xml_fragment(lines, fragment, "\t")
 
     # Model
-    lines.append("\t<model>")
-    lines.append("\t\t<variables>")
+    lines.append(f'\t<model{_section_attrs(model, "model")}>')
+    lines.append(f'\t\t<variables{_section_attrs(model, "variables")}>')
 
     # Stocks
     for name in sorted(model.stocks):
         stock = model.stocks[name]
-        display = escape(model._display_name(stock.name))
+        display = _attribute(stock.name)
         stock_extra_attrs = model._format_extra_attrs(
             stock.extra_attrs,
             reserved_names={"name"},
@@ -526,7 +534,7 @@ def model_to_xml(
     # Flows
     for name in sorted(model.flows):
         flow = model.flows[name]
-        display = escape(model._display_name(flow.name))
+        display = _attribute(flow.name)
         flow_extra_attrs = model._format_extra_attrs(
             flow.extra_attrs,
             reserved_names={"name"},
@@ -535,7 +543,7 @@ def model_to_xml(
         if flow.graphical_function is not None:
             lines.append(f"\t\t\t\t<eqn>{escape(gf_eqn_text(flow.equation))}</eqn>")
             model._add_graphical_function_str(lines, flow.graphical_function)
-        else:
+        elif not flow.implicit_equation or flow.equation != "0":
             lines.append(f"\t\t\t\t<eqn>{escape(flow.equation)}</eqn>")
         _append_non_negative(lines, flow, for_stella)
         if flow.units:
@@ -547,7 +555,7 @@ def model_to_xml(
     # Auxiliaries
     for name in sorted(model.auxs):
         aux = model.auxs[name]
-        display = escape(model._display_name(aux.name))
+        display = _attribute(aux.name)
         aux_extra_attrs = model._format_extra_attrs(
             aux.extra_attrs,
             reserved_names={"name"},
@@ -567,7 +575,7 @@ def model_to_xml(
     # Modules/groups
     for name in sorted(model.modules):
         module = model.modules[name]
-        display = escape(model._display_name(module.name))
+        display = _attribute(module.name)
         module_extra_attrs = model._format_extra_attrs(
             module.extra_attrs,
             reserved_names={"name"},
@@ -601,33 +609,24 @@ def model_to_xml(
 
 def _append_views(model, lines: list[str]) -> None:
     """Serialize the diagram for a normal, user-visible XMILE export."""
-    lines.append("\t\t<views>")
+    lines.append(f'\t\t<views{_section_attrs(model, "views")}>')
     if model.views_style_xml:
         model._append_xml_fragment(lines, model.views_style_xml, "\t\t\t")
     else:
         model._add_view_styles_str(lines)
 
     # Main view
-    view_extra_attrs = model._format_extra_attrs(
-        model.view_extra_attrs,
-        reserved_names={
-            "isee:show_pages",
-            "background",
-            "page_width",
-            "page_height",
-            "isee:page_cols",
-            "isee:page_rows",
-            "isee:popup_graphs_are_comparative",
-            "type",
-        },
-    )
-    lines.append(
-        '\t\t\t<view isee:show_pages="false" background="white" '
-        f'page_width="{model._format_number(model.view_page_width)}" '
-        f'page_height="{model._format_number(model.view_page_height)}" '
-        f'isee:page_cols="{model.view_page_columns}" isee:page_rows="{model.view_page_rows}" '
-        f'isee:popup_graphs_are_comparative="true" type="stock_flow"{view_extra_attrs}>'
-    )
+    view_attrs = dict(model.view_extra_attrs)
+    if "views" not in model.xml_section_attrs:
+        view_attrs.setdefault("isee:show_pages", "false")
+        view_attrs.setdefault("background", "white")
+        view_attrs.setdefault("isee:popup_graphs_are_comparative", "true")
+    view_attrs.setdefault("type", "stock_flow")
+    view_attrs["page_width"] = model._format_number(model.view_page_width)
+    view_attrs["page_height"] = model._format_number(model.view_page_height)
+    view_attrs["isee:page_cols"] = str(model.view_page_columns)
+    view_attrs["isee:page_rows"] = str(model.view_page_rows)
+    lines.append(f'\t\t\t<view{model._format_extra_attrs(view_attrs)}>')
     if model.inner_view_style_xml:
         model._append_xml_fragment(lines, model.inner_view_style_xml, "\t\t\t\t")
     else:
@@ -650,16 +649,16 @@ def _append_views(model, lines: list[str]) -> None:
         has_view_extras = bool(module.view_extra_attrs or module.view_extra_children_xml)
         if not has_geometry and not has_style and not has_view_extras:
             continue
-        display = escape(model._display_name(module.name))
+        display = _attribute(module.name)
         attrs = [f'name="{display}"']
         if module.x is not None:
-            attrs.append(f'x="{int(module.x)}"')
+            attrs.append(f'x="{_format_number(module.x)}"')
         if module.y is not None:
-            attrs.append(f'y="{int(module.y)}"')
+            attrs.append(f'y="{_format_number(module.y)}"')
         if module.width is not None:
-            attrs.append(f'width="{int(module.width)}"')
+            attrs.append(f'width="{_format_number(module.width)}"')
         if module.height is not None:
-            attrs.append(f'height="{int(module.height)}"')
+            attrs.append(f'height="{_format_number(module.height)}"')
         if module.border_color is not None:
             attrs.append(f'color="{escape(module.border_color)}"')
         if module.background is not None:
@@ -698,14 +697,14 @@ def _append_views(model, lines: list[str]) -> None:
     # Stock visuals (positions guaranteed by _auto_layout)
     for name in sorted(model.stocks):
         stock = model.stocks[name]
-        display = escape(model._display_name(stock.name))
+        display = _attribute(stock.name)
         # Explicit stock dimensions switch Stella's x/y interpretation from
         # center coordinates to the upper-left corner. Preserve that distinction
         # so an unlocked default size does not become locked after a round-trip.
         if stock.size_locked:
             sx = stock.x - stock.width / 2 if stock.x is not None else 0
             sy = stock.y - stock.height / 2 if stock.y is not None else 0
-            size_attrs = f' width="{stock.width}" height="{stock.height}"'
+            size_attrs = f' width="{_format_number(stock.width)}" height="{_format_number(stock.height)}"'
         else:
             sx = stock.x if stock.x is not None else 0
             sy = stock.y if stock.y is not None else 0
@@ -715,14 +714,13 @@ def _append_views(model, lines: list[str]) -> None:
             stock.view_extra_attrs,
             reserved_names={"x", "y", "width", "height", "name", "label_side"},
         )
-        lines.append(
-            f'\t\t\t\t<stock x="{sx}" y="{sy}"{size_attrs} name="{display}"{label_side}{stock_view_extra_attrs}/>'
-        )
+        attrs_text = f'x="{sx}" y="{sy}"{size_attrs} name="{display}"{label_side}{stock_view_extra_attrs}'
+        _append_view_node(model, lines, "stock", attrs_text, stock.view_extra_children_xml)
 
     # Flow visuals (positions guaranteed by _auto_layout)
     for name in sorted(model.flows):
         flow = model.flows[name]
-        display = escape(model._display_name(flow.name))
+        display = _attribute(flow.name)
         fx = flow.x if flow.x is not None else 0
         fy = flow.y if flow.y is not None else 0
         label_side = f' label_side="{flow.label_side}"' if flow.label_side else ""
@@ -750,7 +748,7 @@ def _append_views(model, lines: list[str]) -> None:
     # Aux visuals (positions guaranteed by _auto_layout)
     for name in sorted(model.auxs):
         aux = model.auxs[name]
-        display = escape(model._display_name(aux.name))
+        display = _attribute(aux.name)
         ax = aux.x if aux.x is not None else 0
         ay = aux.y if aux.y is not None else 0
         label_side = f' label_side="{aux.label_side}"' if aux.label_side else ""
@@ -758,9 +756,8 @@ def _append_views(model, lines: list[str]) -> None:
             aux.view_extra_attrs,
             reserved_names={"x", "y", "name", "label_side"},
         )
-        lines.append(
-            f'\t\t\t\t<aux x="{ax}" y="{ay}" name="{display}"{label_side}{aux_view_extra_attrs}/>'
-        )
+        attrs_text = f'x="{ax}" y="{ay}" name="{display}"{label_side}{aux_view_extra_attrs}'
+        _append_view_node(model, lines, "aux", attrs_text, aux.view_extra_children_xml)
 
     # Connector visuals
     for conn in sorted(model.connectors, key=lambda c: c.uid):
@@ -787,3 +784,13 @@ def _append_views(model, lines: list[str]) -> None:
     for fragment in model.views_extra_children_xml:
         model._append_xml_fragment(lines, fragment, "\t\t\t")
     lines.append("\t\t</views>")
+
+
+def _append_view_node(model, lines: list[str], tag: str, attrs: str, fragments: list[str]) -> None:
+    if not fragments:
+        lines.append(f"\t\t\t\t<{tag} {attrs}/>")
+        return
+    lines.append(f"\t\t\t\t<{tag} {attrs}>")
+    for fragment in fragments:
+        model._append_xml_fragment(lines, fragment, "\t\t\t\t\t")
+    lines.append(f"\t\t\t\t</{tag}>")

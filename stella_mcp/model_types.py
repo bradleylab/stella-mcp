@@ -52,14 +52,15 @@ class Stock:
     y: float | None = None
     position_source: PositionSource = "auto"
     label_side: LabelSide | None = None
-    width: int = 45
-    height: int = 35
+    width: float = 45
+    height: float = 35
     size_locked: bool = False
     extra_attrs: dict[str, str] = field(default_factory=dict)
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
     # None means an explicit local setting, otherwise record the inherited value.
     inherited_non_negative: bool | None = None
+    view_extra_children_xml: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -152,6 +153,8 @@ class Flow:
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
     view_extra_children_xml: list[str] = field(default_factory=list)
     inherited_non_negative: bool | None = None
+    # Conveyor outflows may be implicit; never turn them into zero-rate equations.
+    implicit_equation: bool = False
 
 
 @dataclass
@@ -169,6 +172,7 @@ class Aux:
     extra_attrs: dict[str, str] = field(default_factory=dict)
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
+    view_extra_children_xml: list[str] = field(default_factory=list)
 
 
 @dataclass

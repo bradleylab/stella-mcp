@@ -132,6 +132,7 @@ def model_to_summary(model_id: str, model: StellaModel) -> dict[str, Any]:
         "model_id": model_id,
         "name": model.name,
         "uuid": model.uuid,
+        "source_uuid": model.source_uuid,
         "sim_specs": {
             "start": model.sim_specs.start,
             "stop": model.sim_specs.stop,

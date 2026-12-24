@@ -116,6 +116,7 @@ def test_save_and_load_user_template(monkeypatch, tmp_path):
     assert saved.tags == ("demo", "population")
 
     info, loaded = load_template_model("my template")
+    assert loaded.uuid != model.uuid and loaded.source_uuid == model.uuid
     assert info.name == "my_template"
     assert info.source == "user"
     assert "Population" in loaded.stocks

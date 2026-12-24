@@ -144,12 +144,15 @@ def test_unrepresentable_even_spacing_refuses_simulation():
 
 @pytest.mark.parametrize("order", [("K", "k"), ("k", "K")])
 def test_case_variants_require_repair_before_analysis(tmp_path, order):
-    model = StellaModel("Ambiguous")
-    model.set_sim_specs(start=0, stop=2, dt=1)
-    model.add_stock("Amount", "0")
-    for name in order:
-        model.add_aux(name, "1" if name == "K" else "2")
-    model.add_flow("Inflow", "K + k", to_stock="Amount")
+    path = tmp_path / "source.xmile"
+    auxs = "".join(f'<aux name="{n}"><eqn>{1 if n == "K" else 2}</eqn></aux>' for n in order)
+    path.write_text(f"""<xmile>
+        <sim_specs method="Euler"><start>0</start><stop>2</stop><dt>1</dt></sim_specs>
+        <model><variables>
+        <stock name="Amount"><eqn>0</eqn><inflow>Inflow</inflow></stock>
+        {auxs}<flow name="Inflow"><eqn>K + k</eqn></flow>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(path))
     [error] = [e for e in validate_model(model) if e.category == "ambiguous_identifier"]
     assert error.severity == "error" and "'K', 'k'" in error.message
     with pytest.raises(ValueError, match="'K', 'k'"):
@@ -160,7 +163,11 @@ def test_case_variants_require_repair_before_analysis(tmp_path, order):
     with pytest.raises(ValueError, match="'K', 'k'"):
         parse_stmx(str(path), compat_mode="strict")
     editable = parse_stmx(str(path))
-    assert error.message in editable.compatibility_warnings
+    assert any(
+        "'K', 'k' (aux[1], aux[2])" in message for message in editable.compatibility_warnings
+    )
+    sites = "(aux[1], aux[2])" if order[0] == "K" else "(aux[2], aux[1])"
+    assert sites in error.message
     assert {k: v.equation for k, v in editable.auxs.items()} == {"K": "1", "k": "2"}
     with pytest.raises(ValueError, match="'K', 'k'"):
         run_simulation(editable)
@@ -169,16 +176,20 @@ def test_case_variants_require_repair_before_analysis(tmp_path, order):
     assert not any(e.severity == "error" for e in validate_model(editable))
     editable.to_xml(compat_mode="strict")
     pytest.importorskip("pysd")
-    assert _series(run_simulation(editable)) == {"Amount": [0, 3, 6]}
+    assert _series(run_simulation(editable, include=["Amount", "Inflow"])) == {
+        "Amount": [0, 3, 6], "Inflow": [3, 3, 3],
+    }
 
 
-def test_all_analysis_tools_refuse_cross_kind_collision_before_backend(monkeypatch):
-    pytest.importorskip("pysd")
-    model = StellaModel("Collision")
-    model.add_stock("Amount", "0")
-    model.add_aux("Rate", "1")
-    model.add_flow("rate", "Rate", to_stock="Amount")
-    model.add_aux("factor", "1")
+def test_all_analysis_tools_refuse_cross_kind_collision_before_backend(monkeypatch, tmp_path):
+    path = tmp_path / "collision.xmile"
+    path.write_text("""<xmile><model><variables>
+        <stock name="Amount"><eqn>0</eqn><inflow>rate</inflow></stock>
+        <aux name="Rate"><eqn>1</eqn></aux>
+        <flow name="rate"><eqn>Rate</eqn></flow>
+        <aux name="factor"><eqn>1</eqn></aux>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(path))
     monkeypatch.setattr("stella_mcp.simulate._import_pysd", lambda: pytest.fail("unsafe compile"))
     for analyze, args in [
         (run_simulation, ()),

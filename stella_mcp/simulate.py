@@ -82,7 +82,7 @@ def _downsample_indices(n: int, max_points: int) -> list[int]:
 def _resolve_key(model: StellaModel, name: str) -> str | None:
     """Map a user-supplied name (display or underscore form) to a normalized
     model variable key, or None if it matches no stock/flow/aux."""
-    key = model._normalize_name(name)
+    key = model.reference_key(name)
     for registry in (model.stocks, model.flows, model.auxs):
         if key in registry:
             return key
@@ -176,7 +176,7 @@ def stock_override_warnings(model: StellaModel, names: Iterable[str]) -> list[st
         f"PySD holds stock '{model._display_name(name)}' constant for the entire run; "
         "this override does not set just its initial value."
         for name in names
-        if model._normalize_name(name) in model.stocks
+        if model.reference_key(name) in model.stocks
     ]
 
 

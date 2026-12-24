@@ -369,10 +369,14 @@ async def call_tool(
                 async with lock:
                     # The workspace may have expired or been revoked while this
                     # call waited behind another operation on the same lock.
-                    _workspace_store.require(workspace_id)
+                    state = _workspace_store.require(workspace_id)
+                    previous = state.current_model_id
                     token = _current_workspace_id.set(workspace_id)
                     try:
                         response = handler(args)
+                    except Exception:
+                        state.current_model_id = previous
+                        raise
                     finally:
                         _current_workspace_id.reset(token)
             result = (

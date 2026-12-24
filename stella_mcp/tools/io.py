@@ -343,11 +343,13 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             (
                 f"Loaded template '{info.name}' [{info.source}] as model_id={model_id} "
                 f"with {n_stocks} stocks, {n_flows} flows, {n_aux} auxiliaries"
+                f"{compat_warning_suffix(model.compatibility_warnings)}"
             ),
             {
                 "model_id": model_id,
                 "template": template_info_to_dict(info),
                 "model": model_to_summary(model_id, model),
+                "compatibility_warnings": list(model.compatibility_warnings),
             },
         )
 
@@ -364,5 +366,8 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         return success_result(
             f"Saved model_id={model_id} as template '{info.name}' at {info.path}"
             f"{compat_warning_suffix(model.last_export_warnings)}",
-            {"template": template_info_to_dict(info)},
+            {
+                "template": template_info_to_dict(info),
+                "compatibility_warnings": list(model.last_export_warnings),
+            },
         )

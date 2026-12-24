@@ -1,6 +1,7 @@
 """Shared equation parsing helpers for Stella-style expressions."""
 
 import re
+import unicodedata
 from collections.abc import Callable
 from typing import Any
 
@@ -141,7 +142,17 @@ def _is_function(match: re.Match[str]) -> bool:
     )
 
 
-def replace_identifier(equation: str, old_key: str, new_key: str) -> str:
+def identifier_key(name: str) -> str:
+    """XMILE 3.2.2.2 comparison only; never replace the source spelling."""
+    if len(name) > 1 and name[0] == name[-1] == '"':
+        name = name[1:-1]
+    name = re.sub(r"(?:[ _\n\r\u00a0]|\\n)+", "_", name)
+    return unicodedata.normalize("NFC", name.casefold())
+
+
+def replace_identifier(
+    equation: str, old_key: str, new_key: str, *, exact_only: bool = False,
+) -> str:
     """Rename complete references, retaining display quotes and built-in calls."""
     if old_key == new_key:
         return equation
@@ -149,11 +160,12 @@ def replace_identifier(equation: str, old_key: str, new_key: str) -> str:
     bare = _BARE.fullmatch(new_key) and not is_stella_reserved_identifier(new_key)
 
     def replace(match: re.Match[str]) -> str:
-        if match["quoted"] is not None:
-            if match["quoted"].replace(" ", "_") == old_key:
-                return quoted
-        elif match["word"] == old_key and not _is_function(match):
-            return new_key if bare else quoted
+        token = match["word"] or match["quoted"]
+        if token and not _is_function(match):
+            if token.replace(" ", "_") == old_key or (
+                not exact_only and identifier_key(token) == identifier_key(old_key)
+            ):
+                return new_key if match["word"] and bare else quoted
         return match[0]
 
     return _TOKEN.sub(replace, equation)

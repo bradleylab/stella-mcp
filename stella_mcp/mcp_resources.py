@@ -88,6 +88,8 @@ class ModelResourceConflict(ValueError):
 
 
 def _model_resource(model: StellaModel) -> tuple[str, str]:
+    if conflicts := model.identifier_collisions():
+        raise ModelResourceConflict(" ".join(conflicts))
     if model.additional_model_xml:
         warning = stella_constraint_warning(model)
         if warning:

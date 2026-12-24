@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -289,7 +290,9 @@ def get_template_info(template_name: str) -> TemplateInfo:
 def load_template_model(template_name: str) -> tuple[TemplateInfo, StellaModel]:
     """Load a template by name into a StellaModel."""
     info = resolve_template(template_name)
-    return info, parse_stmx(str(info.path))
+    model = parse_stmx(str(info.path))
+    model.uuid = str(uuid.uuid4())
+    return info, model
 
 
 def save_user_template(
