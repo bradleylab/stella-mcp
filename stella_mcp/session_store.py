@@ -14,12 +14,14 @@ import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal
 
 from .xmile import StellaModel
 
 LEGACY_WORKSPACE_ID = "legacy"
+current_workspace_id = ContextVar("stella_workspace_id", default=LEGACY_WORKSPACE_ID)
 DEFAULT_TOMBSTONE_LIMIT = 1024
 _TombstoneReason = Literal["expired", "revoked"]
 

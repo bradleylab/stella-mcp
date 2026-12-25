@@ -29,8 +29,10 @@ from .simulate import (
     SimulationDependencyError,
     _compile_runner,
     _resolve_key,
+    _run_pysd,
     check_simulation_model,
     constant_parameter_value,
+    draining_stock_warnings,
     resolve_overrides,
     simulation_backend_metadata,
     summarize_run,
@@ -245,12 +247,12 @@ def _make_residual_fn(
     """
     import numpy as np
 
-    state: dict[str, Any] = {"last_feasible": None, "penalty_count": 0}
+    state: dict[str, Any] = {"last_feasible": None, "penalty_count": 0, "warnings": {}}
 
     def residual_fn(x: Any) -> Any:
         params = {display_keys[i]: float(x[i]) for i in range(len(display_keys))}
         try:
-            results = runner.run(params=params)
+            results = _run_pysd(runner, state["warnings"], params=params)
         except Exception:  # any PySD failure on a bad trial -> penalty, not a crash
             results = None
         res = _residual_vector(results, obs_times, targets)
@@ -623,7 +625,8 @@ def calibrate(
         x0 = np.asarray(x0_list, dtype=float)
         n_params = len(x0_list)
 
-        with _compile_runner(model) as runner:
+        messages: dict[str, None] = {}
+        with _compile_runner(model, messages) as runner:
             residual_fn, state = _make_residual_fn(
                 runner, display_keys, obs["times"], residual_targets, n_residuals
             )
@@ -683,7 +686,7 @@ def calibrate(
 
             fit_params = {display_keys[i]: float(x_fit[i]) for i in range(n_params)}
             try:
-                fit_results = runner.run(params=fit_params)
+                fit_results = _run_pysd(runner, messages, params=fit_params)
             except Exception as exc:
                 raise ValueError("best-fit parameter set could not be simulated") from exc
             target_metrics = _target_fit_metrics(fit_results, obs, model)
@@ -712,7 +715,7 @@ def calibrate(
         parameters_payload: list[dict[str, Any]] = []
         for i, name in enumerate(names):
             if at_bounds[i]:
-                warnings_out.append(f"parameter '{name}' converged to a bound")
+                warnings_out.append(f"parameter '{name}' is at a bound")
             parameters_payload.append({
                 "name": name,
                 "initial": x0_list[i],
@@ -723,6 +726,11 @@ def calibrate(
             })
 
         backend = simulation_backend_metadata(model, fit_results)
+        backend["warnings"].extend(draining_stock_warnings(model, fit_results))
+        backend["warnings"].extend(messages)
+        warnings_out.extend(
+            f"Calibration trial: {w}" for w in state["warnings"] if w not in messages
+        )
         return {
             "backend": backend,
             "objective": {

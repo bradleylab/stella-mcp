@@ -31,7 +31,13 @@ from .shared import (
     ToolResponse,
     apply_batch_items,
     build_shared_schemas,
+    equation_input,
 )
+
+_TIME_VALUE = {
+    "type": ["number", "string"],
+    "pattern": r"^\s*[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\s*$",
+}
 
 
 def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
@@ -53,16 +59,16 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "description": "Optional model ID to assign in this session",
                     },
                     "start": {
-                        "type": "number",
+                        **_TIME_VALUE,
                         "description": "Simulation start time",
                         "default": 0,
                     },
                     "stop": {
-                        "type": "number",
+                        **_TIME_VALUE,
                         "description": "Simulation stop time",
                         "default": 100,
                     },
-                    "dt": {"type": "number", "description": "Time step", "default": 0.25},
+                    "dt": {**_TIME_VALUE, "description": "Time step", "default": 0.25},
                     "method": {
                         "type": "string",
                         "description": "Integration method (Euler or RK4)",
@@ -99,17 +105,17 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "description": "Simulation time settings",
                         "properties": {
                             "start": {
-                                "type": "number",
+                                **_TIME_VALUE,
                                 "description": "Simulation start time",
                                 "default": 0,
                             },
                             "stop": {
-                                "type": "number",
+                                **_TIME_VALUE,
                                 "description": "Simulation stop time",
                                 "default": 100,
                             },
                             "dt": {
-                                "type": "number",
+                                **_TIME_VALUE,
                                 "description": "Time step",
                                 "default": 0.25,
                             },
@@ -153,9 +159,9 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "type": "object",
                 "properties": {
                     "model_id": model_id_property,
-                    "start": {"type": "number", "description": "Simulation start time"},
-                    "stop": {"type": "number", "description": "Simulation stop time"},
-                    "dt": {"type": "number", "description": "Time step"},
+                    "start": {**_TIME_VALUE, "description": "Simulation start time"},
+                    "stop": {**_TIME_VALUE, "description": "Simulation stop time"},
+                    "dt": {**_TIME_VALUE, "description": "Time step"},
                     "method": {
                         "type": "string",
                         "description": "Integration method (Euler or RK4)",
@@ -172,10 +178,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "properties": {
                     "model_id": model_id_property,
                     "name": {"type": "string", "description": "Stock name"},
-                    "initial_value": {
-                        "type": "string",
-                        "description": "Initial value (number or equation)",
-                    },
+                    "initial_value": equation_input("Initial value (number or equation)"),
                     "units": {"type": "string", "description": "Units", "default": ""},
                     "non_negative": {
                         "type": "boolean",
@@ -206,7 +209,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "properties": {
                     "model_id": model_id_property,
                     "name": {"type": "string", "description": "Stock name"},
-                    "initial_value": {"type": "string", "description": "Initial value"},
+                    "initial_value": equation_input("Initial value"),
                     "units": {"type": "string", "description": "Units"},
                     "non_negative": {
                         "type": "boolean",
@@ -226,14 +229,14 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "properties": {
                     "model_id": model_id_property,
                     "name": {"type": "string", "description": "Flow name"},
-                    "equation": {"type": "string", "description": "Flow rate equation"},
+                    "equation": equation_input("Flow rate equation"),
                     "units": {"type": "string", "description": "Units", "default": ""},
                     "from_stock": {
-                        "type": "string",
+                        "type": ["string", "null"],
                         "description": "Source stock (null for external source)",
                     },
                     "to_stock": {
-                        "type": "string",
+                        "type": ["string", "null"],
                         "description": "Destination stock (null for external sink)",
                     },
                     "non_negative": {
@@ -266,7 +269,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "properties": {
                     "model_id": model_id_property,
                     "name": {"type": "string", "description": "Flow name"},
-                    "equation": {"type": "string", "description": "Flow rate equation"},
+                    "equation": equation_input("Flow rate equation"),
                     "units": {"type": "string", "description": "Units"},
                     "non_negative": {
                         "type": "boolean",
@@ -290,10 +293,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "properties": {
                     "model_id": model_id_property,
                     "name": {"type": "string", "description": "Variable name"},
-                    "equation": {
-                        "type": "string",
-                        "description": "Equation or constant value",
-                    },
+                    "equation": equation_input("Equation or constant value"),
                     "units": {"type": "string", "description": "Units", "default": ""},
                     "x": {
                         "type": "number",
@@ -320,10 +320,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                 "properties": {
                     "model_id": model_id_property,
                     "name": {"type": "string", "description": "Variable name"},
-                    "equation": {
-                        "type": "string",
-                        "description": "Equation or constant value",
-                    },
+                    "equation": equation_input("Equation or constant value"),
                     "units": {"type": "string", "description": "Units"},
                     "x": {"type": "number", "description": "X position"},
                     "y": {"type": "number", "description": "Y position"},

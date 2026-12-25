@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import contextvars
 from collections.abc import Callable
 from typing import Any
 
@@ -33,13 +32,12 @@ from mcp.types import (
 
 from . import __version__
 from .mcp_resources import (
-    ModelResourceConflict,
     build_model_prompt,
     list_all_resources,
     list_prompt_definitions,
     read_resource_content,
 )
-from .model_types import GRAPHICAL_FUNCTION_TYPES
+from .model_types import GRAPHICAL_FUNCTION_TYPES, _finite_number
 from .publication import publication
 from .session_store import (
     LEGACY_WORKSPACE_ID,
@@ -50,16 +48,15 @@ from .session_store import (
     WorkspaceNotFoundError,
     WorkspaceRevokedError,
     WorkspaceStore,
+    current_workspace_id,
 )
 from .tool_handlers import register_tool_handlers
-from .tool_results import BatchItemError, success_result
+from .tool_results import success_result
 from .tool_schemas import build_tool_definitions
+from .tools.shared import InputValidator, check_tool_arguments
 from .xmile import GraphicalFunction, StellaModel
 
 _workspace_store = WorkspaceStore()
-_current_workspace_id: contextvars.ContextVar[str] = contextvars.ContextVar(
-    "stella_workspace_id", default=LEGACY_WORKSPACE_ID
-)
 _WORKSPACE_FREE_TOOLS = {
     "create_workspace",
     "revoke_workspace",
@@ -70,7 +67,7 @@ _WORKSPACE_FREE_TOOLS = {
 
 def _get_workspace_id() -> str:
     """Return the application workspace bound to the current tool call."""
-    return _current_workspace_id.get()
+    return current_workspace_id.get()
 
 
 def _get_session_key() -> str:
@@ -229,6 +226,7 @@ ToolResponse = list[TextContent] | CallToolResult
 ToolHandler = Callable[[dict[str, Any]], ToolResponse]
 _TOOL_HANDLERS: dict[str, ToolHandler] = {}
 _TOOLS = {tool.name: tool for tool in build_tool_definitions()}
+_INPUT_VALIDATORS = {name: InputValidator(tool.input_schema) for name, tool in _TOOLS.items()}
 _OUTPUT_SCHEMAS = {name: tool.output_schema for name, tool in _TOOLS.items()}
 
 
@@ -245,18 +243,7 @@ def _check_call_arguments(name: str, args: dict[str, Any]) -> None:
     for field, value in args.items():
         if properties.get(field, {}).get("type") == "boolean" and not isinstance(value, bool):
             raise ValueError(f"{field} must be a boolean")
-    if name in {"build_model", "add_variables"}:
-        for stage in ("stocks", "flows"):
-            items = args.get(stage, [])
-            if not isinstance(items, list):
-                raise ValueError(f"{stage} must be an array")
-            for index, item in enumerate(items):
-                if not isinstance(item, dict):
-                    raise BatchItemError(stage, index, None, "expected an object")
-                if not isinstance(item.get("non_negative", True), bool):
-                    raise BatchItemError(
-                        stage, index, item.get("name"), "non_negative must be a boolean"
-                    )
+    check_tool_arguments(name, args, _INPUT_VALIDATORS[name])
     if "model_id" in args and (
         not isinstance(args["model_id"], str) or not args["model_id"].strip()
     ):
@@ -357,6 +344,8 @@ async def call_tool(
     args = dict(arguments or {})
     try:
         if name == "create_workspace":
+            if "ttl_seconds" in args and not _finite_number(args["ttl_seconds"]):
+                raise WorkspaceError("ttl_seconds must be a finite positive number; omit for no expiry")
             workspace_id = _workspace_store.create(ttl_seconds=args.get("ttl_seconds"))
             result = success_result(
                 f"Created workspace {workspace_id}",
@@ -393,14 +382,14 @@ async def call_tool(
                     # call waited behind another operation on the same lock.
                     state = _workspace_store.require(workspace_id)
                     previous = state.current_model_id
-                    token = _current_workspace_id.set(workspace_id)
+                    token = current_workspace_id.set(workspace_id)
                     try:
                         return await _run_tool(name, handler, args, workspace_id)
                     except Exception:
                         state.current_model_id = previous
                         raise
                     finally:
-                        _current_workspace_id.reset(token)
+                        current_workspace_id.reset(token)
         if not result.is_error:
             _validate_success_result(name, result)
         return result
@@ -464,7 +453,7 @@ async def _on_read_resource(
                 else ()
             ),
         )
-    except ModelResourceConflict as exc:
+    except (ValueError, FileNotFoundError) as exc:
         raise MCPError(code=INVALID_PARAMS, message=str(exc)) from exc
     return ReadResourceResult(
         contents=[TextResourceContents(uri=str(params.uri), mime_type=mime_type, text=content)]

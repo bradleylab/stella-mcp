@@ -14,6 +14,7 @@ Resource URIs:
 from __future__ import annotations
 
 import copy
+import hashlib
 from collections.abc import Sequence
 from urllib.parse import quote, unquote
 
@@ -48,6 +49,17 @@ def list_template_resources() -> list[Resource]:
     return resources
 
 
+def model_uri(workspace_id: str, model_id: str, *, xml: str | None = None) -> str:
+    prefix = (
+        _MODEL_SCHEME if workspace_id == LEGACY_WORKSPACE_ID
+        else f"{_WORKSPACE_SCHEME}{quote(workspace_id, safe='')}/models/"
+    )
+    uri = prefix + quote(model_id, safe="")
+    if xml is not None:
+        uri += "?version=" + hashlib.sha256(xml.encode()).hexdigest()
+    return uri
+
+
 def list_model_resources(
     session_models: Sequence[SessionModelEntry],
     *,
@@ -56,14 +68,7 @@ def list_model_resources(
     """One resource per model currently loaded in an explicit workspace."""
     resources: list[Resource] = []
     for entry in session_models:
-        uri = (
-            f"{_MODEL_SCHEME}{quote(entry.model_id, safe='')}"
-            if workspace_id == LEGACY_WORKSPACE_ID
-            else (
-                f"{_WORKSPACE_SCHEME}{quote(workspace_id, safe='')}/models/"
-                f"{quote(entry.model_id, safe='')}"
-            )
-        )
+        uri = model_uri(workspace_id, entry.model_id)
         resources.append(Resource(
             uri=uri,  # type: ignore[arg-type]
             name=entry.model_id,
@@ -88,7 +93,7 @@ class ModelResourceConflict(ValueError):
     """A plain XML resource would hide a compatibility warning."""
 
 
-def _model_resource(model: StellaModel) -> tuple[str, str]:
+def _model_resource(model: StellaModel, version: str) -> tuple[str, str]:
     if conflicts := model.identifier_collisions():
         raise ModelResourceConflict(" ".join(conflicts))
     if model.additional_model_xml:
@@ -99,7 +104,10 @@ def _model_resource(model: StellaModel) -> tuple[str, str]:
                 "with a new .xmile path for the complete file."
             )
     # Export mutates layout state; a read must not rewrite the session diagram.
-    return copy.deepcopy(model).to_xml(for_stella=True), "application/xml"
+    xml = copy.deepcopy(model).to_xml(for_stella=True)
+    if version and hashlib.sha256(xml.encode()).hexdigest() != version:
+        raise ModelResourceConflict("Model changed since preview; request get_model_xml again.")
+    return xml, "application/xml"
 
 
 def read_resource_content(
@@ -117,6 +125,7 @@ def read_resource_content(
         # so this only drops an AnyUrl-appended trailing slash.
         name = unquote(uri[len(_TEMPLATE_SCHEME):].rstrip("/"))
         return read_template_xml(name), "application/xml"
+    uri, _, version = uri.partition("?version=")
     if uri.startswith(_MODEL_SCHEME):
         model_id = unquote(uri[len(_MODEL_SCHEME):].rstrip("/"))
         model = next(
@@ -125,7 +134,7 @@ def read_resource_content(
         )
         if model is None:
             raise ValueError(f"Unknown model resource '{model_id}'")
-        return _model_resource(model)
+        return _model_resource(model, version)
     if uri.startswith(_WORKSPACE_SCHEME):
         if workspace_store is None:
             raise ValueError("Workspace model resources require an explicit workspace store")
@@ -135,7 +144,7 @@ def read_resource_content(
         workspace_id = unquote(path[0])
         model_id = unquote(path[2])
         model = workspace_store.lookup(workspace_id, model_id)
-        return _model_resource(model)
+        return _model_resource(model, version)
     raise ValueError(f"Unsupported resource URI '{uri}'")
 
 

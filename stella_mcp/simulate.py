@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import math
 import tempfile
+import threading
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -24,6 +25,7 @@ from .xmile_export import model_to_xml
 from .xmile_features import ensure_supported_for_simulation
 
 DEFAULT_MAX_POINTS = 101
+_WARNING_LOCK = threading.RLock()
 
 
 class SimulationDependencyError(RuntimeError):
@@ -166,7 +168,7 @@ def method_warnings(model: StellaModel) -> list[str]:
     if method.upper() not in ("", "EULER"):
         return [
             f"Model integration method is '{method}' but PySD integrates with "
-            "Euler only; results will differ from Stella for stiff systems."
+            "Euler only; results may differ from Stella."
         ]
     return []
 
@@ -179,6 +181,38 @@ def stock_override_warnings(model: StellaModel, names: Iterable[str]) -> list[st
         for name in names
         if model.reference_key(name) in model.stocks
     ]
+
+
+def draining_stock_warnings(
+    model: StellaModel, results: Any, overrides: Iterable[str] = ()
+) -> list[str]:
+    """Check the full frame for uncapped outflows, including unrequested columns."""
+    pinned = {model.reference_key(name) for name in overrides}
+    messages = []
+    for key, stock in model.stocks.items():
+        if not stock.non_negative or not stock.outflows or key in pinned:
+            continue
+        name = model._display_name(key)
+        if name not in results:
+            continue
+        empty = results[name].eq(0)
+        if not empty.any():
+            continue
+        incoming = [model._display_name(f) for f in stock.inflows]
+        outgoing = [model._display_name(f) for f in stock.outflows]
+        if any(f not in results for f in incoming + outgoing):
+            continue
+        # A positive outflow can be supplied in full by simultaneous inflows.
+        draining = empty & (sum(results[f] for f in outgoing) > sum(results[f] for f in incoming))
+        for flow in outgoing:
+            hits = draining & (results[flow] > 0)
+            if hits.any():
+                messages.append(
+                    f"Non-negative stock '{name}' is zero at t={hits.idxmax()} but PySD "
+                    f"reports positive outflow '{flow}' with net loss. The reported flow "
+                    "may be uncapped; check it in Stella before using it in a balance."
+                )
+    return messages
 
 
 def simulation_backend_metadata(model: StellaModel, results: Any = None) -> dict[str, Any]:
@@ -217,7 +251,35 @@ def check_simulation_model(model: StellaModel) -> None:
 
 
 @contextmanager
-def _compile_runner(model: StellaModel):
+def _capture_pysd_warnings(messages: dict[str, None]):
+    """Deduplicate as warnings arrive; repeated time steps can emit millions."""
+    # Python 3.10–3.13 change process-wide hooks in catch_warnings. Serialize
+    # PySD calls and leave warnings from unrelated worker threads with their owner.
+    with _WARNING_LOCK, warnings.catch_warnings():
+        owner = threading.get_ident()
+        previous = warnings.showwarning
+
+        def capture(message, category, filename, lineno, file=None, line=None):
+            if threading.get_ident() != owner:
+                return previous(message, category, filename, lineno, file, line)
+            messages[f"PySD: {message}"] = None
+
+        warnings.simplefilter("always", UserWarning)
+        warnings.simplefilter("always", RuntimeWarning)
+        warnings.showwarning = capture
+        try:
+            yield
+        finally:
+            warnings.showwarning = previous
+
+
+def _run_pysd(runner: Any, messages: dict[str, None], **kwargs: Any) -> Any:
+    with _capture_pysd_warnings(messages):
+        return runner.run(**kwargs)
+
+
+@contextmanager
+def _compile_runner(model: StellaModel, messages: dict[str, None] | None = None):
     """Compile ``model`` into a PySD runner once, yielding the runner.
 
     Keep the translated Python module alongside its view-free XMILE until
@@ -251,13 +313,12 @@ def _compile_runner(model: StellaModel):
     with tempfile.TemporaryDirectory(prefix="stella-mcp-") as directory:
         tmp_path = Path(directory) / "model.stmx"
         tmp_path.write_text(model_to_xml(sim_model, include_views=False), encoding="utf-8")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with _capture_pysd_warnings(messages if messages is not None else {}):
             # PySD generates Python lookup literals via numpy.array2string.
             # Default display precision can collapse distinct knots a second time.
             with np.printoptions(floatmode="unique", suppress=False, formatter=None):
                 runner = pysd.read_xmile(str(tmp_path))
-            yield runner
+        yield runner
 
 
 def summarize_run(
@@ -335,12 +396,18 @@ def run_simulation(
     resolved_overrides = resolve_overrides(model, overrides)
     report_keys = resolve_report_keys(model, include)
 
-    with staged_output(save_results_csv, overwrite) as output, _compile_runner(model) as runner:
-        results = runner.run(params=resolved_overrides or None)
+    messages: dict[str, None] = {}
+    with (
+        staged_output(save_results_csv, overwrite) as output,
+        _compile_runner(model, messages) as runner,
+    ):
+        results = _run_pysd(runner, messages, params=resolved_overrides or None)
 
         series, series_warnings = summarize_run(results, report_keys, model, max_points)
         backend = simulation_backend_metadata(model, results)
         backend["warnings"].extend(stock_override_warnings(model, resolved_overrides))
+        backend["warnings"].extend(draining_stock_warnings(model, results, resolved_overrides))
+        backend["warnings"].extend(messages)
 
         if output is not None:
             with output.open_text() as handle:

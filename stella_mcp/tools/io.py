@@ -7,10 +7,11 @@ independent and focused on the shared file/template boundary.
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 from typing import Any
 
-from mcp.types import Tool
+from mcp.types import ImageContent, Tool
 
 from ..layout_quality import layout_report_to_dict, layout_warning_suffix
 from ..model_snapshot import model_to_summary, template_info_to_dict
@@ -84,6 +85,11 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "description": (
                             "Optional output path (.svg); parent directory must exist"
                         ),
+                    },
+                    "include_image": {
+                        "type": "boolean",
+                        "description": "Also send an SVG image block. Text and structured SVG remain available.",
+                        "default": False,
                     },
                     "auto_layout": {
                         "type": "boolean",
@@ -254,9 +260,9 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
                     stream.write(svg)
                 result["filepath"] = str(output.path)
         suffix = f" -> {result['filepath']}" if result["filepath"] else ""
-        return success_result(
+        response = success_result(
             (
-                f"Rendered model_id={model_id} to SVG ({len(svg)} bytes){suffix}"
+                f"Rendered model_id={model_id} to SVG ({len(svg.encode())} bytes){suffix}"
                 f"{layout_warning_suffix(model.last_layout_result)}"
             ),
             {
@@ -264,6 +270,13 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
                 "layout": layout_report_to_dict(model.last_layout_result),
             },
         )
+
+        if arguments.get("include_image"):
+            response.content.append(ImageContent(
+                type="image", mime_type="image/svg+xml",
+                data=base64.b64encode(svg.encode()).decode("ascii"),
+            ))
+        return response
 
     @register("read_model")
     def _handle_read_model(arguments: dict[str, Any]) -> ToolResponse:

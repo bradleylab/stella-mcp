@@ -8,13 +8,14 @@ both circular imports and a second generic-utilities layer.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
+from jsonschema import Draft202012Validator, ValidationError, validators
 from mcp.types import CallToolResult, TextContent
 
-from ..model_types import GRAPHICAL_FUNCTION_TYPES
+from ..model_types import GRAPHICAL_FUNCTION_TYPES, _finite_number
 from ..session_store import SessionDeleteResult, SessionModelEntry
 from ..tool_results import BatchItemError
 from ..xmile import GraphicalFunction, StellaModel
@@ -49,6 +50,11 @@ class SharedSchemas:
     batch_item_properties: dict[str, Any]
 
 
+def equation_input(description: str) -> dict[str, Any]:
+    """Initial values and equations accept expressions and finite numeric literals."""
+    return {"type": ["string", "number"], "description": description}
+
+
 def build_shared_schemas() -> SharedSchemas:
     """Build fresh shared fragments for one complete tool catalog."""
     model_id_property = {
@@ -59,7 +65,7 @@ def build_shared_schemas() -> SharedSchemas:
         ),
     }
     graphical_function_schema = {
-        "type": "object",
+        "type": ["object", "null"],
         "description": (
             "Supply ypts and exactly one non-null X domain. On update, omitted or null "
             "name, type and yscale retain their previous values."
@@ -108,18 +114,16 @@ def build_shared_schemas() -> SharedSchemas:
         },
         "required": ["ypts"],
         "oneOf": [
-            {"required": ["xscale"], "properties": {"xscale": {"type": "object"}}},
-            {"required": ["xpts"], "properties": {"xpts": {"type": "array"}}},
+            {"type": "object", "required": ["xscale"], "properties": {"xscale": {"type": "object"}}},
+            {"type": "object", "required": ["xpts"], "properties": {"xpts": {"type": "array"}}},
+            {"type": "null"},
         ],
     }
     stock_item_schema = {
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "Stock name"},
-            "initial_value": {
-                "type": "string",
-                "description": "Initial value (number or equation)",
-            },
+            "initial_value": equation_input("Initial value (number or equation)"),
             "units": {"type": "string", "description": "Units", "default": ""},
             "non_negative": {
                 "type": "boolean",
@@ -141,14 +145,14 @@ def build_shared_schemas() -> SharedSchemas:
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "Flow name"},
-            "equation": {"type": "string", "description": "Flow rate equation"},
+            "equation": equation_input("Flow rate equation"),
             "units": {"type": "string", "description": "Units", "default": ""},
             "from_stock": {
-                "type": "string",
+                "type": ["string", "null"],
                 "description": "Source stock (omit for external source)",
             },
             "to_stock": {
-                "type": "string",
+                "type": ["string", "null"],
                 "description": "Destination stock (omit for external sink)",
             },
             "non_negative": {
@@ -166,10 +170,7 @@ def build_shared_schemas() -> SharedSchemas:
         "type": "object",
         "properties": {
             "name": {"type": "string", "description": "Variable name"},
-            "equation": {
-                "type": "string",
-                "description": "Equation or constant value",
-            },
+            "equation": equation_input("Equation or constant value"),
             "units": {"type": "string", "description": "Units", "default": ""},
             "x": {"type": "number", "description": "X position (optional)"},
             "y": {"type": "number", "description": "Y position (optional)"},
@@ -279,6 +280,58 @@ def build_shared_schemas() -> SharedSchemas:
         graphical_function=graphical_function_schema,
         batch_item_properties=batch_item_properties,
     )
+
+
+def _input_type(
+    validator: Any, expected: str | list[str], value: Any, schema: dict[str, Any]
+) -> Iterator[ValidationError]:
+    """Check JSON types, including numeric values that overflow Stella's float range."""
+    yield from Draft202012Validator.VALIDATORS["type"](validator, expected, value, schema)
+    if "integer" in expected and isinstance(value, float):
+        yield ValidationError("must be an integer")
+    if "number" not in expected:
+        return
+    if isinstance(value, str):
+        try:
+            value = float(value)
+        except ValueError:
+            return
+    if not _finite_number(value):
+        yield ValidationError("must be a finite number")
+
+
+def _input_enum(validator, options, value, schema):
+    if options == [*GRAPHICAL_FUNCTION_TYPES, None] and isinstance(value, str):
+        value = value.lower()
+    yield from Draft202012Validator.VALIDATORS["enum"](validator, options, value, schema)
+
+
+InputValidator = validators.extend(
+    Draft202012Validator, {"type": _input_type, "enum": _input_enum}
+)
+
+
+def check_tool_arguments(name: str, args: dict[str, Any], validator: Any) -> None:
+    """Check inputs before selecting a model; retain batch item diagnostics."""
+    error = next(validator.iter_errors(args), None)
+    if error is None:
+        return
+    path = error.json_path.removeprefix("$.")
+    message = error.message
+    if error.validator == "oneOf" and path.endswith("graphical_function"):
+        message = "supply exactly one of xscale or xpts"
+    elif error.validator == "pattern" and error.path[-1] in {"start", "stop", "dt"}:
+        message = "must be a finite number or numeric string"
+    if name in {"build_model", "add_variables"} and len(error.path) >= 2:
+        stage, index, *_ = error.path
+        if isinstance(index, int):
+            item = args[stage][index]
+            label = item.get("name", item.get("to_var")) if isinstance(item, dict) else None
+            field = path.removeprefix(f"{stage}[{index}]").lstrip(".")
+            if field:
+                message = f"{field}: {message}"
+            raise BatchItemError(stage, index, label if isinstance(label, str) else None, message)
+    raise ValueError(f"{path}: {message}")
 
 
 def apply_batch_items(

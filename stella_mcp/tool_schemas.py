@@ -51,9 +51,8 @@ _WORKSPACE_PROPERTY = {
     ),
 }
 
-# Top-level success contracts. Nested domain records intentionally remain open
-# in 0.14.0 so additive snapshot fields do not become accidental breaking
-# changes; required top-level fields still make omissions client-detectable.
+# Most tools share the same field types. Analysis records have their own
+# contracts below. All objects remain open to additive fields.
 _OUTPUT_REQUIRED: dict[str, tuple[str, ...]] = {
     "create_model": ("model_id", "model"),
     "build_model": ("model_id", "added", "model"),
@@ -85,10 +84,6 @@ _OUTPUT_REQUIRED: dict[str, tuple[str, ...]] = {
     "get_template_info": ("template",),
     "load_template": ("model_id", "template", "model"),
     "save_as_template": ("template",),
-    "simulate": ("model_id",),
-    "compare_scenarios": ("model_id",),
-    "sensitivity_analysis": ("model_id",),
-    "calibrate": ("model_id",),
     "list_models": ("models",),
     "delete_model": ("deleted", "remaining", "current_model_id"),
     "inspect_model": ("model",),
@@ -107,12 +102,116 @@ _STRING_OUTPUT_FIELDS = {
 }
 _BOOLEAN_OUTPUT_FIELDS = {"passed", "truncated", "revoked"}
 _ARRAY_OUTPUT_FIELDS = {
-    "issues", "models", "modules", "connectors", "templates", "remaining",
+    "models",
+    "modules",
+    "connectors",
+    "templates",
+    "remaining",
     "compatibility_warnings",
 }
 
 
+def _record(*required: str, **properties: dict[str, Any]) -> dict[str, Any]:
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = list(required)
+    return schema
+
+
+def _array(item: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "array", "items": item}
+
+
+def _analysis_outputs() -> dict[str, dict[str, Any]]:
+    """Required success fields, including per-run warnings and fit status."""
+    text = {"type": "string"}
+    number = {"type": "number"}
+    nullable = {"type": ["number", "null"]}
+    warnings = _array(text)
+    common = {
+        "model_id": text,
+        "backend": _record(
+            name=text,
+            version=text,
+            actual_integration_method=text,
+            model_integration_method=text,
+            warnings=warnings,
+        ),
+    }
+    specs = _record(start=number, stop=number, dt=number, method=text, time_units=text)
+    series = _array(
+        _record(
+            name=text,
+            points=_array(_record(t=number, value=nullable)),
+            summary=_record(initial=nullable, final=nullable, min=nullable, max=nullable),
+        )
+    )
+    run = _record("warnings", warnings=warnings, series=series)
+    return {
+        "simulate": {**common, "sim_specs": specs, "series": series, "warnings": warnings},
+        "compare_scenarios": {
+            **common,
+            "sim_specs": specs,
+            "baseline": run,
+            "scenarios": _array(run),
+        },
+        "sensitivity_analysis": {
+            **common,
+            "output": _record(variable=text, metric=text, threshold=number),
+            "baseline": _record(metric_value=nullable),
+            "parameters": _array(
+                _record(
+                    "warnings",
+                    name=text,
+                    warnings=warnings,
+                    range_sensitivity=nullable,
+                    elasticity=nullable,
+                    points=_array(_record(value=number, metric=nullable)),
+                )
+            ),
+            "total_runs": {"type": "integer"},
+            "warnings": warnings,
+        },
+        "calibrate": {
+            **common,
+            "objective": _record(metric=text, initial=number, final=number, weighted_rmse=number),
+            "optimizer": _record("converged", method=text, converged={"type": "boolean"}),
+            "parameters": _array(
+                _record(
+                    name=text,
+                    initial=number,
+                    fitted=number,
+                    std_error=nullable,
+                    bounds=_array(nullable),
+                    at_bound={"type": "boolean"},
+                )
+            ),
+            "targets": _array(text),
+            "target_metrics": _array(
+                _record(
+                    name=text,
+                    units=text,
+                    n={"type": "integer"},
+                    sse=number,
+                    rmse=number,
+                )
+            ),
+            "warnings": warnings,
+        },
+    }
+
+
 def _output_property(tool_name: str, field: str) -> dict[str, Any]:
+    if field == "issues":
+        text = {"type": "string"}
+        return _array(
+            _record(
+                severity=text,
+                category=text,
+                message=text,
+                variable={"type": ["string", "null"]},
+            )
+        )
     if tool_name == "sync_connectors_from_equations" and field in {"added", "existing"}:
         return {"type": "integer"}
     if field == "filepath" or field == "current_model_id":
@@ -129,15 +228,22 @@ def _output_property(tool_name: str, field: str) -> dict[str, Any]:
 
 
 def _apply_output_contracts(tools: list[Tool]) -> list[Tool]:
+    analysis = _analysis_outputs()
     for tool in tools:
-        required = _OUTPUT_REQUIRED[tool.name]
+        if tool.name in analysis:
+            properties = analysis[tool.name]
+            required = list(properties)
+            properties["csv_path"] = {"type": ["string", "null"]}
+            if tool.name == "calibrate":
+                properties["fit_series"] = {"type": ["array", "null"], "items": {"type": "object"}}
+        else:
+            required = list(_OUTPUT_REQUIRED[tool.name])
+            properties = {field: _output_property(tool.name, field) for field in required}
         tool.output_schema = {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",
-            "properties": {
-                field: _output_property(tool.name, field) for field in required
-            },
-            "required": list(required),
+            "properties": properties,
+            "required": required,
         }
     return tools
 

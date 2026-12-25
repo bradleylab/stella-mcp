@@ -161,6 +161,39 @@ For imported models:
 2. Run `inspect_model` to understand model structure.
 3. Use `compat_mode="strict"` before final save when round-trip fidelity matters.
 
+### Modern stdio: create, save and reopen
+
+Send these tool calls in order. Replace `$workspace` with the ID returned by
+the first call. Choose a new path on the **server** for both file calls.
+The example needs only the core installation.
+
+```json
+[
+  {"name":"create_workspace","arguments":{}},
+  {"name":"build_model","arguments":{"workspace_id":"$workspace","model_id":"tank","name":"Tank","stocks":[{"name":"Water","initial_value":10}],"flows":[{"name":"inlet","equation":1,"to_stock":"Water"}]}},
+  {"name":"validate_model","arguments":{"workspace_id":"$workspace","model_id":"tank"}},
+  {"name":"save_model","arguments":{"workspace_id":"$workspace","model_id":"tank","filepath":"./tank.stmx"}},
+  {"name":"read_model","arguments":{"workspace_id":"$workspace","model_id":"copy","filepath":"./tank.stmx","compat_mode":"strict"}},
+  {"name":"inspect_model","arguments":{"workspace_id":"$workspace","model_id":"copy"}}
+]
+```
+
+A completed check can return `passed: false`; read its issues before saving.
+An execution error instead sets `isError`. In a calibration result, check
+`optimizer.converged` before interpreting the parameters.
+
+### Legacy stdio (2025-11-25)
+
+Legacy clients can omit the workspace creation and all `workspace_id` fields.
+For example, after reopening the copy:
+
+```json
+{"name":"inspect_model","arguments":{"model_id":"copy"}}
+```
+
+The individual calls below use that shorthand. With modern clients include
+the returned workspace ID on every stateful call.
+
 ## Available Tools
 
 ### Model Creation & I/O
@@ -531,14 +564,16 @@ The `render_diagram` tool renders the model as an SVG stock-and-flow diagram
 (clouds mark sources/sinks), and dependency connectors as routed polylines. The SVG is
 returned inline so an agent can inspect the layout, and optionally written
 to a file you can open in any browser. It runs auto-layout first by default,
-so a freshly built model renders without manual positioning.
+so a freshly built model renders without manual positioning. Set
+`include_image: true` to add an `image/svg+xml` block for clients that
+display SVG. Text and the structured `svg` string remain available either way.
 
 ```json
 {"name":"render_diagram","arguments":{"model_id":"sir_baseline","filepath":"./sir.svg"}}
 ```
 
-The diagram below is the built-in `sir` template rendered by `render_diagram`
-(no manual positioning):
+The diagram below comes from `render_diagram` using the built-in `sir`
+template's saved positions:
 
 ![SIR model rendered by render_diagram](docs/images/sir.svg)
 
@@ -643,10 +678,12 @@ responds. Also requires the `sim` extra.
 {"name":"sensitivity_analysis","arguments":{"model_id":"pop_v1","parameters":[{"name":"growth_rate","start":0.02,"stop":0.08,"steps":7}],"output":{"variable":"Population","metric":"final"}}}
 ```
 
-For each parameter it returns the metric at every swept value, a
-`range_sensitivity` (the metric's average slope across the swept range), and a
-baseline-normalized `elasticity` (≈ Δoutput% / Δparam%) so parameters can be
-ranked by influence. Notes:
+For each parameter it returns the metric at every swept value, the
+`range_sensitivity` (the slope between the lowest and highest parameter
+values with a defined metric), and
+`elasticity` (that slope multiplied by the baseline parameter and divided by
+the baseline output metric). This is a comparison across the sweep, not a
+local derivative. Notes:
 
 - **One-at-a-time only.** `mode` accepts `"oat"`; full-factorial (`grid`) and
   Monte-Carlo sampling are reserved for a future release.
@@ -711,6 +748,11 @@ metrics for each target, optimizer status/configuration, and warnings. Notes:
   best-fit series. The model is compiled once and reused across the whole fit.
 
 ## MCP Resources & Prompts
+
+If `get_model_xml` truncates the preview, a `resource_uri` is provided for
+matching default exports without compatibility warnings. Read it before
+editing; a changed export requires a fresh preview. With custom layout
+options or warnings, use `save_model` with the same options and a fresh path.
 
 Beyond tools, the server exposes MCP-native affordances:
 

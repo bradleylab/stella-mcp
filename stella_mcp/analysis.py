@@ -19,6 +19,8 @@ from .simulate import (
     DEFAULT_MAX_POINTS,
     _compile_runner,
     _resolve_key,
+    _run_pysd,
+    draining_stock_warnings,
     resolve_overrides,
     resolve_report_keys,
     simulation_backend_metadata,
@@ -182,13 +184,16 @@ def compare_scenarios(
     if save_comparison_csv is not None and any(name == "baseline" for name, _ in resolved_scenarios):
         raise ValueError("duplicate CSV column: 'baseline' is reserved in CSV output")
 
+    messages: dict[str, None] = {}
     with (
         staged_output(save_comparison_csv, overwrite) as output,
-        _compile_runner(model) as runner,
+        _compile_runner(model, messages) as runner,
     ):
-        base_results = runner.run(params=resolved_baseline or None)
+        base_results = _run_pysd(runner, messages, params=resolved_baseline or None)
         backend = simulation_backend_metadata(model, base_results)
         base_warnings = backend["warnings"] + stock_override_warnings(model, resolved_baseline)
+        base_warnings += draining_stock_warnings(model, base_results, resolved_baseline)
+        base_warnings.extend(messages)
         base_series, base_series_warnings = summarize_run(
             base_results, report_keys, model, max_points
         )
@@ -196,8 +201,11 @@ def compare_scenarios(
         scenario_payload: list[dict[str, Any]] = []
         for name, overrides in resolved_scenarios:
             # The baseline is a reference, not a set of defaults for each case.
-            results = runner.run(params=overrides or None, reload=True)
+            messages = {}
+            results = _run_pysd(runner, messages, params=overrides or None, reload=True)
             series, warnings = summarize_run(results, report_keys, model, max_points)
+            warnings += draining_stock_warnings(model, results, overrides)
+            warnings.extend(messages)
             if output is not None:
                 scenario_results.append((name, results))
             scenario_payload.append({
@@ -301,7 +309,7 @@ def _reduce_metric(
 
 
 def _range_sensitivity(points: list[dict[str, Any]]) -> float | None:
-    """Average slope of the metric across the swept range:
+    """Endpoint slope of the metric across the swept range:
     ``(metric_hi - metric_lo) / (value_hi - value_lo)`` between the lowest and
     highest swept values whose metric is defined. None if fewer than two such
     points or the endpoints share a value."""
@@ -336,8 +344,8 @@ def _baseline_param_value(model: StellaModel, key: str | None) -> float | None:
 def _elasticity(
     model: StellaModel, name: str, range_sensitivity: float | None, baseline_metric: float | None
 ) -> float | None:
-    """Sensitivity normalized at the baseline: ``slope * p0 / metric0``
-    (≈ Δoutput% / Δparam%). None when any term is undefined (non-constant
+    """Endpoint slope normalized at the baseline: ``slope * p0 / metric0``.
+    None when any term is undefined (non-constant
     parameter, zero baseline metric or parameter)."""
     if range_sensitivity is None or baseline_metric in (None, 0):
         return None
@@ -435,8 +443,8 @@ def sensitivity_analysis(
 
     Sweeps each parameter across its range holding the others at their model
     baseline, reduces each run's output series to ``output.metric``, and
-    reports per-parameter metric curves plus a range slope and a
-    baseline-normalized elasticity for ranking.
+    reports per-parameter metric curves plus the endpoint slope. Elasticity
+    is that slope normalized at the baseline, not a local derivative.
 
     Parameters
     ----------
@@ -483,10 +491,15 @@ def sensitivity_analysis(
     report_keys = [output_key]
     csv_rows: list[tuple[str, float, float | None]] = []
 
-    with staged_output(save_sweep_csv, overwrite) as csv_output, _compile_runner(model) as runner:
-        base_results = runner.run(params=None)
+    messages: dict[str, None] = {}
+    with (
+        staged_output(save_sweep_csv, overwrite) as csv_output,
+        _compile_runner(model, messages) as runner,
+    ):
+        base_results = _run_pysd(runner, messages, params=None)
         backend = simulation_backend_metadata(model, base_results)
-        warnings = backend["warnings"].copy()
+        warnings = backend["warnings"] + draining_stock_warnings(model, base_results)
+        warnings.extend(messages)
         base_times, base_values = _output_series(base_results, output_display)
         baseline_metric = _reduce_metric(base_times, base_values, metric, threshold)
         if baseline_metric is None:
@@ -504,9 +517,11 @@ def sensitivity_analysis(
             for i, value in enumerate(values):
                 # Restore all equations between parameters. Within one sweep
                 # every run overwrites the same single parameter.
-                results = runner.run(
-                    params=resolve_overrides(model, {name: value}), reload=(i == 0)
-                )
+                overrides = resolve_overrides(model, {name: value})
+                messages = {}
+                results = _run_pysd(runner, messages, params=overrides, reload=(i == 0))
+                caveats = draining_stock_warnings(model, results, overrides)
+                param_warnings.extend(f"{name}={value}: {w}" for w in [*caveats, *messages])
                 times, series_values = _output_series(results, output_display)
                 if series_values is None:
                     param_warnings.append(
@@ -532,7 +547,7 @@ def sensitivity_analysis(
                 "points": points,
                 "range_sensitivity": range_sensitivity,
                 "elasticity": _elasticity(model, name, range_sensitivity, baseline_metric),
-                "warnings": param_warnings,
+                "warnings": list(dict.fromkeys(param_warnings)),
             })
 
         if csv_output is not None:

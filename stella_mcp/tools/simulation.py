@@ -89,7 +89,10 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                             "properties": {
                                 "name": {
                                     "type": "string",
-                                    "description": "Unique scenario label",
+                                    "description": (
+                                        "Unique scenario label ('baseline' is reserved only "
+                                        "when writing a comparison CSV)"
+                                    ),
                                 },
                                 "overrides": {
                                     "type": "object",
@@ -138,8 +141,9 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
             description=(
                 "One-at-a-time sensitivity: sweep each parameter across a range "
                 "(holding the others at their baseline) and report how one chosen "
-                "output metric responds, with a range slope and a "
-                "baseline-normalized elasticity for ranking. Requires the "
+                "output metric responds. range_sensitivity is the slope between "
+                "the lowest and highest parameter values with defined metrics. "
+                "Elasticity is that endpoint slope normalized at the baseline. Requires the "
                 "optional pysd dependency (pip install 'stella-mcp[sim]')."
             ),
             input_schema={
@@ -504,7 +508,9 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         return success_result(
             f"Swept {len(result['parameters'])} parameter(s) over {result['total_runs']} "
             f"run(s) for {result['output']['variable']} ({result['output']['metric']}) on "
-            f"model_id={model_id}. Ranked by |elasticity|: {ranking}"
+            f"model_id={model_id}. Ranked by |elasticity|: {ranking}. "
+            "Elasticity is the endpoint slope normalized at the baseline "
+            "(slope × baseline parameter / baseline metric), not a local derivative."
             + _warning_text(result["warnings"] + [
                 warning for item in result["parameters"] for warning in item["warnings"]
             ]),
@@ -540,12 +546,18 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             for parameter in result["parameters"]
         )
         weighted_rmse = result["objective"]["weighted_rmse"]
-        status = (
-            "converged" if result["optimizer"]["converged"] else "did NOT converge"
-        )
+        optimizer = result["optimizer"]
+        status = "converged" if optimizer["converged"] else "did NOT converge"
+        reason = ""
+        if not optimizer["converged"]:
+            limit = "max_nfev" if optimizer["method"] == "least_squares" else "maxiter"
+            reason = (
+                f" {optimizer['message']} Check the bounds and "
+                f"{limit}={optimizer['config'][limit]} before relying on this fit."
+            )
         return success_result(
-            f"Calibrated {len(result['parameters'])} parameter(s) on model_id={model_id} "
-            f"via {result['optimizer']['method']} ({status}, weighted RMSE="
-            f"{weighted_rmse:.4g}). Fitted: {fitted}" + _warning_text(result["warnings"]),
+            f"Calibration on model_id={model_id} via {optimizer['method']} "
+            f"({status}, weighted RMSE={weighted_rmse:.4g}).{reason} Parameters: {fitted}"
+            + _warning_text(result["warnings"]),
             {"model_id": model_id, **result},
         )

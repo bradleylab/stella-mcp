@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
@@ -91,6 +93,12 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             resource_uris = {str(resource.uri) for resource in resources.resources}
             assert "stella://templates/sir" in resource_uris
 
+            with pytest.raises(MCPError, match="Unknown template resource"):
+                await client.read_resource("stella://templates/no-such-template")
+            for value in ("10", True, 0, None):
+                invalid = await client.call_tool("create_workspace", {"ttl_seconds": value})
+                assert invalid.is_error and "ttl_seconds" in invalid.content[0].text
+
             prompts = await client.list_prompts()
             assert [prompt.name for prompt in prompts.prompts] == ["build-stella-model"]
             prompt = await client.get_prompt(
@@ -119,6 +127,14 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             )
             assert rendered.is_error is False
             assert rendered.structured_content["svg"].startswith("<svg")
+            assert [block.type for block in rendered.content] == ["text"]
+            image = await client.call_tool("render_diagram", {"include_image": True, **workspace})
+            assert [block.type for block in image.content] == ["text", "image"]
+            assert image.content[1].mime_type == "image/svg+xml"
+            assert base64.b64decode(image.content[1].data).decode() == image.structured_content["svg"]
+            for value in ("10", 1, True, 3.5):
+                invalid = await client.call_tool("simulate", {"max_points": value, **workspace})
+                assert invalid.is_error and "max_points" in invalid.content[0].text
 
             saved = await client.call_tool(
                 "save_model",
@@ -184,6 +200,37 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                 )
                 assert current.structured_content["model"]["model_id"] == "stdio_roundtrip"
 
+            large = await client.call_tool("add_aux", {
+                "name": "note", "equation": "1", "units": "x" * 11000, **workspace,
+            })
+            assert not large.is_error
+            preview = await client.call_tool("get_model_xml", workspace)
+            assert preview.structured_content["truncated"] is True
+            uri = preview.structured_content["resource_uri"]
+            assert uri in " ".join(block.text for block in preview.content)
+            full = (await client.read_resource(uri)).contents[0].text
+            assert full[:10000] == preview.structured_content["xml"][:10000]
+            assert ET.fromstring(full) is not None
+            other = await client.call_tool("get_model_xml", {"auto_layout": False, **workspace})
+            assert "resource_uri" not in other.structured_content
+            assert "save_model" in " ".join(block.text for block in other.content)
+            changed = await client.call_tool("update_aux", {"name": "note", "equation": "2", **workspace})
+            assert not changed.is_error
+            with pytest.raises(MCPError, match="changed"):
+                await client.read_resource(uri)
+
+            await _check_readme(client, output_path.parent, mode)
+            compatible = await client.call_tool("add_variables", {
+                **workspace,
+                "auxs": [
+                    {"name": "plain", "equation": 2, "graphical_function": None},
+                    {"name": "curve", "equation": "GRAPH(TIME)", "graphical_function": {
+                        "type": "CONTINUOUS", "xpts": [0, 1], "ypts": [1, 2],
+                    }},
+                ],
+            })
+            assert not compatible.is_error, compatible.content
+
             multi = output_path.with_name("multi.stmx")
             multi.write_text(
                 '<xmile><model><variables><stock name="Tank"><eqn>1</eqn>'
@@ -207,8 +254,37 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                     "revoke_workspace", {"workspace_id": workspace["workspace_id"]}
                 )
                 assert revoked.is_error is False
-                with pytest.raises(MCPError, match="Internal server error"):
+                with pytest.raises(MCPError, match="revoked"):
                     await client.read_resource(model_resource_uri)
+
+
+def _example(heading):
+    section = (ROOT / "README.md").read_text(encoding="utf-8").split(heading, 1)[1]
+    return json.loads(section.split("```json", 1)[1].split("```", 1)[0])
+
+
+async def _check_readme(client, directory, mode):
+    calls = _example("### Modern stdio:")
+    if mode == "legacy":
+        calls = calls[1:] + [_example("### Legacy stdio (")]
+    workspace = {}
+    for call in calls:
+        args = call["arguments"]
+        if call["name"] != "create_workspace" and mode != "legacy":
+            assert args["workspace_id"] == "$workspace"
+        args.pop("workspace_id", None)
+        if "filepath" in args:
+            args["filepath"] = str(directory / args["filepath"])
+        result = await client.call_tool(call["name"], args | workspace)
+        assert not result.is_error, result.content
+        if call["name"] == "create_workspace":
+            workspace = result.structured_content
+        if call["name"] == "validate_model":
+            assert result.structured_content["passed"]
+    assert result.structured_content["model"]["model_id"] == "copy"
+    invalid = _example("Invalid graphical function payload")
+    failure = await client.call_tool(invalid["name"], invalid["arguments"] | workspace)
+    assert failure.is_error and "xpts" in failure.content[0].text
 
 
 def test_modern_stdio_lifecycle_and_model_workflow(tmp_path: Path) -> None:

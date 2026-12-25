@@ -126,7 +126,8 @@ workspace's current-model pointer.
 
 All 44 tools retain human-readable `content` and declare a JSON Schema 2020-12
 `outputSchema` for successful `structuredContent`. Contracts require stable
-top-level fields and types while nested Stella snapshot records remain open to
+top-level fields and types, including analysis backend and warning details,
+validation issues and calibration convergence. Nested records remain open to
 additive fields. The server validates success results before returning them,
 and SDK v2 clients validate them again. Classified `is_error` results use the
 separate stable error envelope and are not validated against success schemas,
@@ -134,12 +135,11 @@ matching the verified SDK v2 client behavior.
 
 ## Compatibility Contracts
 
-Version 0.14 retains these public surfaces from 0.13 except for the documented
-compatibility failures, SIR identifier migration, and additive evidence/backend
-metadata:
+Version 0.15 preserves these public surfaces from 0.14.2:
 
-- the existing 42 tool names, order, input behavior, annotations, text results,
-  and structured field meanings; workspace lifecycle tools are appended;
+- all 44 tool names and their order, with text and structured results. The
+  migration guide in the README covers opt-in replacement, nonselecting
+  reads, stricter inputs and handling of ambiguous imports;
 - imports from `stella_mcp.xmile`, `stella_mcp.xmile_io`,
   `stella_mcp.tool_schemas`, and `stella_mcp.tool_handlers`;
 - strict and permissive XMILE modes, with new early rejection for documented
