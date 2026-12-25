@@ -133,6 +133,16 @@ def _cloud_svg(cx: float, cy: float) -> str:
     )
 
 
+def _flow_marker(marker_id: str, inset: float) -> str:
+    # Preserve authored pipe endpoints. Set the tip back from the stock edge
+    # or cloud center so the glyph painted over the pipe won't hide it.
+    return (
+        f'<marker id="{marker_id}" viewBox="0 0 10 10" refX="{_fmt(10 + inset)}" refY="5" '
+        'markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto">'
+        '<path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker>'
+    )
+
+
 def _flow_svg(model: StellaModel) -> tuple[list[str], list[tuple[float, float]]]:
     parts: list[str] = []
     extents: list[tuple[float, float]] = []
@@ -140,9 +150,10 @@ def _flow_svg(model: StellaModel) -> tuple[list[str], list[tuple[float, float]]]
         flow = model.flows[key]
         points = flow.points or [(flow.x, flow.y)]
         pts_attr = " ".join(f"{_fmt(px)},{_fmt(py)}" for px, py in points)
+        marker = "flow-cloud-arrow" if flow.to_stock is None else "flow-arrow"
         parts.append(f'<polyline class="flow-pipe" points="{pts_attr}"/>')
         parts.append(
-            f'<polyline class="flow-pipe-inner" points="{pts_attr}" marker-end="url(#flow-arrow)"/>'
+            f'<polyline class="flow-pipe-inner" points="{pts_attr}" marker-end="url(#{marker})"/>'
         )
         # Valve bowtie centered on the flow position.
         vx, vy, h = flow.x, flow.y, _VALVE_HALF
@@ -259,9 +270,7 @@ def render_model_svg(model: StellaModel, *, margin: float = 40.0) -> str:
         f'<svg xmlns="http://www.w3.org/2000/svg" '
         f'viewBox="{_fmt(min_x)} {_fmt(min_y)} {_fmt(width)} {_fmt(height)}" '
         f'width="{_fmt(width)}" height="{_fmt(height)}">',
-        '<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" '
-        'markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
-        '<path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker>'
+        f"<defs>{_flow_marker('flow-arrow', 1.5)}{_flow_marker('flow-cloud-arrow', _CLOUD_R + 1)}"
         '<marker id="connector-arrow" viewBox="0 0 10 10" refX="9" refY="5" '
         'markerWidth="6" markerHeight="6" orient="auto-start-reverse">'
         '<path d="M0,0 L10,5 L0,10 z" fill="#FF007F"/></marker></defs>',

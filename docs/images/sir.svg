@@ -1,34 +1,34 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="112.9 82 572 406" width="572" height="406">
-<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker><marker id="connector-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#FF007F"/></marker></defs>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="90.4 69 572 432" width="572" height="432">
+<defs><marker id="flow-arrow" viewBox="0 0 10 10" refX="11.5" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker><marker id="flow-cloud-arrow" viewBox="0 0 10 10" refX="22" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#000"/></marker><marker id="connector-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#FF007F"/></marker></defs>
 <style>.canvas{fill:#fff}.stock{fill:#fff;stroke:#000;stroke-width:1.5}.aux{fill:#fff;stroke:#000;stroke-width:1.5}.flow-pipe{fill:none;stroke:#000;stroke-width:5;stroke-linejoin:round}.flow-pipe-inner{fill:none;stroke:#fff;stroke-width:2;stroke-linejoin:round}.flow-valve{fill:#fff;stroke:#000;stroke-width:1.5}.cloud{fill:#fff;stroke:#000;stroke-width:1}.connector{fill:none;stroke:#FF007F;stroke-width:1}.module{fill:none;stroke:#666;stroke-width:1}.label{font-family:Arial,sans-serif;font-size:12px;fill:#000}</style>
-<rect class="canvas" x="112.9" y="82" width="572" height="406" fill="#fff"/>
+<rect class="canvas" x="90.4" y="69" width="572" height="432" fill="#fff"/>
 <polyline class="connector" points="275,158 275,270" marker-end="url(#connector-arrow)"/>
-<polyline class="connector" points="215,298 265,280" marker-end="url(#connector-arrow)"/>
-<polyline class="connector" points="380,298 285,280" marker-end="url(#connector-arrow)"/>
-<polyline class="connector" points="380,412 275,290" marker-end="url(#connector-arrow)"/>
+<polyline class="connector" points="192.5,269 227,243 267,273" marker-end="url(#connector-arrow)"/>
+<polyline class="connector" points="357.5,269 323,243 283,273" marker-end="url(#connector-arrow)"/>
+<polyline class="connector" points="369,415 344,307 284,286" marker-end="url(#connector-arrow)"/>
 <polyline class="connector" points="485,158 485,270" marker-end="url(#connector-arrow)"/>
-<polyline class="connector" points="425,298 475,280" marker-end="url(#connector-arrow)"/>
-<polyline class="connector" points="215,298 362,430" marker-end="url(#connector-arrow)"/>
-<polyline class="connector" points="402,315 380,412" marker-end="url(#connector-arrow)"/>
+<polyline class="connector" points="402.5,269 437,243 477,273" marker-end="url(#connector-arrow)"/>
+<polyline class="connector" points="170,298 362,430" marker-end="url(#connector-arrow)"/>
+<polyline class="connector" points="380,298 380,412" marker-end="url(#connector-arrow)"/>
 <polyline class="connector" points="590,298 398,430" marker-end="url(#connector-arrow)"/>
-<polyline class="flow-pipe" points="215,280 380,280"/>
-<polyline class="flow-pipe-inner" points="215,280 380,280" marker-end="url(#flow-arrow)"/>
+<polyline class="flow-pipe" points="192.5,280 357.5,280"/>
+<polyline class="flow-pipe-inner" points="192.5,280 357.5,280" marker-end="url(#flow-arrow)"/>
 <path class="flow-valve" d="M268,273 L282,287 L282,273 L268,287 z"/>
 <text class="label" x="275" y="301.2" text-anchor="middle">infection</text>
-<polyline class="flow-pipe" points="425,280 590,280"/>
-<polyline class="flow-pipe-inner" points="425,280 590,280" marker-end="url(#flow-arrow)"/>
+<polyline class="flow-pipe" points="402.5,280 567.5,280"/>
+<polyline class="flow-pipe-inner" points="402.5,280 567.5,280" marker-end="url(#flow-arrow)"/>
 <path class="flow-valve" d="M478,273 L492,287 L492,273 L478,287 z"/>
 <text class="label" x="485" y="301.2" text-anchor="middle">recovery</text>
-<rect class="stock" x="380" y="280" width="45" height="35"/>
-<text class="label" x="402.5" y="277.2" text-anchor="middle">Infected</text>
-<rect class="stock" x="590" y="280" width="45" height="35"/>
-<text class="label" x="612.5" y="277.2" text-anchor="middle">Recovered</text>
-<rect class="stock" x="170" y="280" width="45" height="35"/>
-<text class="label" x="192.5" y="277.2" text-anchor="middle">Susceptible</text>
+<rect class="stock" x="357.5" y="262.5" width="45" height="35"/>
+<text class="label" x="380" y="259.7" text-anchor="middle">Infected</text>
+<rect class="stock" x="567.5" y="262.5" width="45" height="35"/>
+<text class="label" x="590" y="259.7" text-anchor="middle">Recovered</text>
+<rect class="stock" x="147.5" y="262.5" width="45" height="35"/>
+<text class="label" x="170" y="259.7" text-anchor="middle">Susceptible</text>
 <circle class="aux" cx="380" cy="430" r="18"/>
-<text class="label" x="380" y="409.2" text-anchor="middle">population total</text>
+<text class="label" x="380" y="459.2" text-anchor="middle">population total</text>
 <circle class="aux" cx="485" cy="140" r="18"/>
-<text class="label" x="485" y="169.2" text-anchor="middle">recovery rate</text>
+<text class="label" x="485" y="119.2" text-anchor="middle">recovery rate</text>
 <circle class="aux" cx="275" cy="140" r="18"/>
-<text class="label" x="275" y="169.2" text-anchor="middle">transmission rate</text>
+<text class="label" x="275" y="119.2" text-anchor="middle">transmission rate</text>
 </svg>

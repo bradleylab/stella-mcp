@@ -1,5 +1,6 @@
 """Template management for Stella model starters."""
 
+import copy
 import json
 import os
 import re
@@ -339,9 +340,22 @@ def save_user_template(
     description: str = "",
     tags: list[str] | None = None,
 ) -> TemplateInfo:
-    """Save a model as a user-defined template."""
+    """Save a user template without changing the caller's model."""
     if not isinstance(overwrite, bool):
         raise ValueError("overwrite must be a boolean")
+    return _save_template_snapshot(
+        template_name, copy.deepcopy(model), overwrite, description, tags
+    )
+
+
+def _save_template_snapshot(
+    template_name: str,
+    model: StellaModel,
+    overwrite: bool,
+    description: str,
+    tags: list[str] | None,
+) -> TemplateInfo:
+    """Export an owned snapshot, leaving export warnings available to the tool."""
     canonical_name = _canonical_template_name(template_name)
     directory = user_template_dir()
     if _in_builtin_dir(directory):
@@ -363,8 +377,13 @@ def save_user_template(
             metadata = Output(_metadata_sidecar_path(target_path), overwrite)
             cleanup.callback(metadata.cleanup)
 
+        needs_layout = any(
+            element.x is None or element.y is None
+            for registry in (model.stocks, model.flows, model.auxs)
+            for element in registry.values()
+        )
         with output.open_text() as stream:
-            stream.write(model.to_xml(auto_layout=False, for_stella=True))
+            stream.write(model.to_xml(auto_layout=needs_layout, for_stella=True))
         with metadata.open_text() as stream:
             stream.write(json.dumps(metadata_payload, indent=2, sort_keys=True) + "\n")
         info = _build_template_info(output.path, "user", metadata_payload, staged=output.stage)

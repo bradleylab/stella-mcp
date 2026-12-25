@@ -711,7 +711,8 @@ def _append_views(model, lines: list[str]) -> None:
         # Explicit stock dimensions switch Stella's x/y interpretation from
         # center coordinates to the upper-left corner. Preserve that distinction
         # so an unlocked default size does not become locked after a round-trip.
-        if stock.size_locked:
+        # Computed hub sizes must also survive: the pipe ports use these bounds.
+        if stock.size_locked or (stock.width, stock.height) != (Stock.width, Stock.height):
             sx = stock.x - stock.width / 2 if stock.x is not None else 0
             sy = stock.y - stock.height / 2 if stock.y is not None else 0
             size_attrs = (

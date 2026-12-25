@@ -1391,11 +1391,6 @@ def _shift_unpinned_layout(model, dx: float, dy: float) -> None:
             connector.points = [
                 (float(round(x + dx)), float(round(y + dy))) for x, y in connector.points
             ]
-    for module in model.modules.values():
-        if module.x is not None:
-            module.x += dx
-        if module.y is not None:
-            module.y += dy
 
 
 def _select_page_geometry(model, has_pins: bool) -> tuple[LayoutWarning, ...]:
@@ -1514,13 +1509,11 @@ def _locked_route_conflicts(model, metrics: LayoutMetrics) -> tuple[str, ...]:
         *(f"flow:{name}" for name in locked_flows),
         *(f"connector:{name}" for name in locked_connectors),
     }
+    # Stella uses collinear interior points as anchors. Keep them in the
+    # redundancy metric, but collinearity alone is not a locked-route conflict.
     conflicts.update(
         route_name
-        for route_name in (
-            *metrics.route_self_intersections,
-            *metrics.repeated_route_points,
-            *metrics.redundant_route_points,
-        )
+        for route_name in (*metrics.route_self_intersections, *metrics.repeated_route_points)
         if route_name in locked_keys
     )
     return tuple(sorted(conflicts))
@@ -1614,10 +1607,11 @@ def run_layout_pipeline(model) -> LayoutResult:
         label_warnings = _choose_label_sides(model)
     if _repair_connector_label_crossings(model):
         label_warnings = _choose_label_sides(model)
-    if model.modules:
-        model.auto_place_module_boxes()
     page_warnings = _select_page_geometry(model, bool(authored_names or locked))
-    model._calculate_connector_angles(force=True)
+    # Fit missing frames to the final positions, never translate authored frames.
+    if model.modules:
+        model.auto_place_module_boxes(only_missing=True)
+    model._calculate_connector_angles()
     metrics = analyze_layout(
         model,
         pinned_reference=pinned,

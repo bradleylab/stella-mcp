@@ -797,15 +797,13 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 model.view_extra_children_xml.append(ET.tostring(conn_elem, encoding="unicode"))
                 continue
             uid_text = conn_elem.get("uid", "0")
-            angle_text = conn_elem.get("angle", "0")
+            angle_text = conn_elem.get("angle")
             try:
                 uid = int(uid_text)
             except ValueError:
                 compat_issue(f"Connector uid '{uid_text}' is invalid; using 0")
                 uid = 0
             angle = parse_optional_float(angle_text, f"connector[{uid}].angle")
-            if angle is None:
-                angle = 0.0
 
             from_elem = find_child(conn_elem, "from")
             to_elem = find_child(conn_elem, "to")
@@ -828,8 +826,8 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 uid=uid,
                 from_var=from_norm,
                 to_var=to_norm,
-                angle=angle,
-                angle_locked=True,
+                angle=angle if angle is not None else 0.0,
+                angle_locked=angle is not None,
                 extra_attrs=collect_extra_attrs(conn_elem, {"uid", "angle"}),
                 extra_children_xml=collect_extra_children(conn_elem, {"from", "to", "pts"}),
             )

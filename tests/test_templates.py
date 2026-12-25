@@ -1,11 +1,15 @@
 """Tests for template storage and loading."""
 
 import asyncio
+import copy
 import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+import pytest
+
 import stella_mcp.server as server_mod
+from stella_mcp.layout_quality import analyze_layout
 from stella_mcp.render_svg import render_model_svg
 from stella_mcp.templates import (
     get_template_info,
@@ -123,6 +127,46 @@ def test_save_and_load_user_template(monkeypatch, tmp_path):
     detailed = get_template_info("my template")
     assert detailed.description == "Simple reusable starter"
     assert detailed.tags == ("demo", "population")
+
+
+@pytest.mark.parametrize(
+    "tank, valve, rate",
+    [
+        ((None, None), (None, None), (None, None)),
+        ((0, 0), (None, None), (None, None)),
+        ((0, 0), (100, 0), (None, 0)),
+        ((0, 0), (100, 0), (0, None)),
+        ((0, 0), (100, 0), (100.25, 120.5)),
+    ],
+    ids=["fresh", "origin", "missing-x", "missing-y", "fully-pinned"],
+)
+def test_user_template_fills_only_missing_positions(monkeypatch, tmp_path, tank, valve, rate):
+    monkeypatch.setenv("STELLA_MCP_TEMPLATE_DIR", str(tmp_path))
+    model = StellaModel("Drain")
+    model.add_stock("Tank", "100", x=tank[0], y=tank[1])
+    model.add_aux("rate", "1", x=rate[0], y=rate[1])
+    model.add_flow("valve", "rate", from_stock="Tank", x=valve[0], y=valve[1])
+    model.add_connector("rate", "valve")
+    original = copy.deepcopy(vars(model))
+
+    save_user_template("drain", model)
+    _, loaded = load_template_model("drain")
+
+    metrics = analyze_layout(loaded)
+    assert not metrics.missing_positions
+    assert not metrics.glyph_overlaps
+    assert not metrics.label_glyph_overlaps
+    assert not metrics.label_label_overlaps
+    for element, (x, y) in [
+        (loaded.stocks["Tank"], tank),
+        (loaded.flows["valve"], valve),
+        (loaded.auxs["rate"], rate),
+    ]:
+        if x is not None:
+            assert element.x == x
+        if y is not None:
+            assert element.y == y
+    assert vars(model) == original
 
 
 def test_list_templates_filtering(monkeypatch, tmp_path):

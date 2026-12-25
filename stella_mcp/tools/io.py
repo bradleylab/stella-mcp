@@ -16,7 +16,7 @@ from ..layout_quality import layout_report_to_dict, layout_warning_suffix
 from ..model_snapshot import model_to_summary, template_info_to_dict
 from ..publication import staged_output
 from ..render_svg import render_model_svg
-from ..templates import get_template_info, load_template_model, save_user_template
+from ..templates import _save_template_snapshot, get_template_info, load_template_model
 from ..templates import list_templates as list_available_templates
 from ..tool_results import success_result
 from ..xmile import parse_stmx
@@ -354,7 +354,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
     @register("save_as_template")
     def _handle_save_as_template(arguments: dict[str, Any]) -> ToolResponse:
         model_id, model = get_model(arguments.get("model_id"))
-        info = save_user_template(
+        info = _save_template_snapshot(
             arguments["template_name"],
             model,
             overwrite=arguments.get("overwrite", False),

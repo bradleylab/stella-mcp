@@ -40,6 +40,20 @@ def test_round_trip_preserves_stock_size_and_flow_points(tmp_path: Path):
     assert 'pt x="310.0" y="190.0"' in xml2
 
 
+def test_imported_connector_without_angle_can_follow_its_endpoints(tmp_path: Path):
+    model = StellaModel("Missing angle")
+    model.add_stock("A", "10", x=120, y=120)
+    model.add_aux("k", "A", x=120, y=250)
+    model.add_connector("A", "k")
+    path = tmp_path / "angle.stmx"
+    xml = model.to_xml(auto_layout=False)
+    assert 'angle="-90.0"' in xml
+    path.write_text(xml.replace(' angle="-90.0"', ''), encoding="utf-8")
+    loaded = parse_stmx(str(path))
+    assert not loaded.connectors[0].angle_locked
+    assert 'angle="-90.0"' in loaded.to_xml(auto_layout=False)
+
+
 def test_round_trip_preserves_connector_routing_points(tmp_path: Path):
     """Connector routing points should survive save/load cycles."""
     filepath = tmp_path / "connector_routing.stmx"
@@ -123,6 +137,15 @@ def test_generated_layout_strict_round_trip_preserves_semantics_and_geometry(
         for registry in (model.stocks, model.flows, model.auxs)
         for name, element in registry.items()
     }
+    hub = loaded.stocks["hub"]
+    assert (hub.x, hub.y) == (model.stocks["hub"].x, model.stocks["hub"].y)
+    assert (hub.width, hub.height) == (120, 252)
+    assert not loaded.stocks["destination_0"].size_locked
+    ports = {flow.points[0] for flow in loaded.flows.values()}
+    assert len(ports) == 8
+    assert all(
+        x == hub.x + hub.width / 2 and abs(y - hub.y) <= hub.height / 2 for x, y in ports
+    )
     assert {name: flow.points for name, flow in loaded.flows.items()} == expected_flow_routes
     assert {
         connector.uid: connector.points[::2] for connector in loaded.connectors
