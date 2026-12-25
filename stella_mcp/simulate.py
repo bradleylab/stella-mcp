@@ -19,12 +19,15 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
+from .jobs import checkpoint
+from .model_types import _finite_number
 from .publication import staged_output
 from .xmile import StellaModel
 from .xmile_export import model_to_xml
 from .xmile_features import ensure_supported_for_simulation
 
 DEFAULT_MAX_POINTS = 101
+MAX_TIME_INTERVALS = 1_000_000
 _WARNING_LOCK = threading.RLock()
 
 
@@ -248,14 +251,41 @@ def check_simulation_model(model: StellaModel) -> None:
     ensure_supported_for_simulation(model.xmile_feature_report)
     if collisions := model.identifier_collisions():
         raise ValueError(" ".join(collisions))
+    check_time_grid(model)
+
+
+def check_time_grid(model: StellaModel) -> None:
+    """Reject oversized grids before expanding sweeps or reserving any output."""
+    specs = model.sim_specs
+    grid = (specs.start, specs.stop, specs.dt)
+    if not all(map(_finite_number, grid)):
+        raise ValueError("Simulation needs finite start, stop and dt")
+    start, stop, dt = map(float, grid)
+    if stop <= start or dt <= 0:
+        raise ValueError("Simulation needs stop > start and dt > 0")
+    # Compare before rounding or converting to int: a subnormal dt can give inf.
+    if (stop - start) / dt > MAX_TIME_INTERVALS:
+        raise ValueError(
+            f"Simulation exceeds {MAX_TIME_INTERVALS} time intervals; "
+            "increase dt or shorten the time window"
+        )
+    # PySD advances time by repeated addition. At half a float spacing or
+    # less the clock can stop advancing, even on a nominally short grid.
+    spacing = max(math.nextafter(start, stop) - start, stop - math.nextafter(stop, start))
+    if dt <= spacing / 2:
+        raise ValueError("dt is too small to reliably advance time at this start/stop scale")
 
 
 @contextmanager
 def _capture_pysd_warnings(messages: dict[str, None]):
     """Deduplicate as warnings arrive; repeated time steps can emit millions."""
+    checkpoint()
     # Python 3.10–3.13 change process-wide hooks in catch_warnings. Serialize
     # PySD calls and leave warnings from unrelated worker threads with their owner.
     with _WARNING_LOCK, warnings.catch_warnings():
+        # Translation and every run (including optimizer trials) may have
+        # waited here behind another workspace past the job's deadline.
+        checkpoint()
         owner = threading.get_ident()
         previous = warnings.showwarning
 
@@ -271,6 +301,7 @@ def _capture_pysd_warnings(messages: dict[str, None]):
             yield
         finally:
             warnings.showwarning = previous
+    checkpoint()
 
 
 def _run_pysd(runner: Any, messages: dict[str, None], **kwargs: Any) -> Any:
@@ -286,6 +317,7 @@ def _compile_runner(model: StellaModel, messages: dict[str, None] | None = None)
     the last run: PySD retains overrides, and independent cases need
     ``runner.run(reload=True, ...)`` to restore the original equations.
     """
+    checkpoint()
     check_simulation_model(model)
     pysd = _import_pysd()
     import numpy as np
@@ -393,6 +425,7 @@ def run_simulation(
     if max_points < 2:
         raise ValueError("max_points must be >= 2")
 
+    check_time_grid(model)
     resolved_overrides = resolve_overrides(model, overrides)
     report_keys = resolve_report_keys(model, include)
 

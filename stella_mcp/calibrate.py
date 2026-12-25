@@ -40,6 +40,10 @@ from .simulate import (
 from .xmile import StellaModel
 
 SEED = 0
+MAX_NFEV = 10_000
+MAX_DE_GENERATIONS = 1_000
+MAX_DE_POPSIZE = 100
+MAX_DE_EVALUATIONS = 100_000
 _METHODS = frozenset({"least_squares", "differential_evolution"})
 _DEFAULT_MAX_NFEV = 1000
 _DEFAULT_POPSIZE = 15
@@ -74,10 +78,9 @@ def _require_finite(value: Any, label: str) -> float:
     return numeric
 
 
-def _positive_int(value: Any, label: str) -> int:
-    """Require a non-boolean integer greater than or equal to one."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{label} must be an integer greater than or equal to 1")
+def _budget(value: Any, label: str, maximum: int) -> int:
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"{label} must be an integer between 1 and {maximum}")
     return value
 
 
@@ -593,9 +596,20 @@ def calibrate(
         raise ValueError(f"objective '{objective}' not supported; only 'sse' is available")
     if not isinstance(parameters, list) or not parameters:
         raise ValueError("calibrate requires at least one parameter (a non-empty array)")
-    max_nfev = _positive_int(max_nfev, "max_nfev")
-    maxiter = None if maxiter is None else _positive_int(maxiter, "maxiter")
-    popsize = _positive_int(popsize, "popsize")
+    max_nfev = _budget(max_nfev, "max_nfev", MAX_NFEV)
+    maxiter_eff = (
+        _DEFAULT_DE_MAXITER if maxiter is None else _budget(maxiter, "maxiter", MAX_DE_GENERATIONS)
+    )
+    popsize = _budget(popsize, "popsize", MAX_DE_POPSIZE)
+    if method == "differential_evolution":
+        # SciPy evaluates an initial population (at least five members) before
+        # the generations. Its optional final polishing is outside that budget.
+        population = max(5, popsize * len(parameters))
+        if (maxiter_eff + 1) * population > MAX_DE_EVALUATIONS:
+            raise ValueError(
+                f"differential_evolution exceeds {MAX_DE_EVALUATIONS} population evaluations; "
+                "reduce maxiter, popsize or the number of parameters"
+            )
     seed = _seed_int(seed)
 
     protected = observations.get("csv_path") if isinstance(observations, dict) else None
@@ -661,7 +675,6 @@ def calibrate(
                 warnings_out += cov_warnings
             else:  # differential_evolution
                 bounds = list(zip(lower, upper, strict=True))
-                maxiter_eff = maxiter if maxiter is not None else _DEFAULT_DE_MAXITER
                 result = optimize.differential_evolution(
                     lambda x: _sse(residual_fn(x)),
                     bounds,

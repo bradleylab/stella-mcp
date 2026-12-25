@@ -158,3 +158,45 @@ def test_observations_cannot_be_fit_destination(model, tmp_path, alias):
     assert refused.is_error and str(target) in refused.content[0].text
     assert source.samefile(target)
     assert source.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("tool,key,args", [
+    ("save_model", "filepath", {}),
+    ("render_diagram", "filepath", {}),
+    ("save_as_template", "template_name", {}),
+    *((tool, key, args) for tool, _, key, args, _ in WRITERS),
+])
+def test_workspaces_compete_for_same_destination(model, tmp_path, monkeypatch, tool, key, args):
+    import threading
+
+    if key.startswith("save_"):
+        pytest.importorskip("pysd")
+    monkeypatch.setenv("STELLA_MCP_TEMPLATE_DIR", str(tmp_path))
+    dest = {"save_model": "test.stmx", "render_diagram": "test.svg"}.get(tool, "test.csv")
+    target = "mine" if key == "template_name" else str(tmp_path / dest)
+    registry = server._workspace_store
+    ready = threading.Barrier(2, timeout=20)
+    validate = server._validate_success_result
+
+    def both_staged(name, result):
+        validate(name, result)
+        ready.wait()
+
+    monkeypatch.setattr(server, "_validate_success_result", both_staged)
+
+    async def exercise():
+        requests = []
+        for _ in range(2):
+            wid = registry.create()
+            registry.set_current(wid, model, "supply")
+            requests.append(server.call_tool(tool, dict(args, workspace_id=wid, **{key: target})))
+        return await asyncio.gather(*requests)
+
+    winner, refused = sorted(asyncio.run(exercise()), key=lambda result: result.is_error)
+    assert not winner.is_error and refused.is_error
+    assert "outputs" not in refused.structured_content
+    assert refused.structured_content["error"]["code"] == "invalid_input"
+    assert "choose a new path" in refused.content[0].text
+    for item in winner.structured_content["outputs"]:
+        assert (tmp_path / item["path"]).is_file()
+    assert all(item["action"] == "created" for item in winner.structured_content["outputs"])

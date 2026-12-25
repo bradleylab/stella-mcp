@@ -30,12 +30,13 @@ from mcp.types import (
     Tool,
 )
 
-from . import __version__
+from . import __version__, jobs
 from .mcp_resources import (
     build_model_prompt,
     list_all_resources,
     list_prompt_definitions,
     read_resource_content,
+    resource_workspace,
 )
 from .model_types import GRAPHICAL_FUNCTION_TYPES, _finite_number
 from .publication import publication
@@ -49,6 +50,7 @@ from .session_store import (
     WorkspaceRevokedError,
     WorkspaceStore,
     current_workspace_id,
+    worker_state,
 )
 from .tool_handlers import register_tool_handlers
 from .tool_results import success_result
@@ -192,6 +194,8 @@ def _classify_error(exc: Exception) -> tuple[str, str]:
     from .simulate import SimulationDependencyError
     from .xmile_features import UnsupportedModelFeatureError
 
+    if isinstance(exc, jobs.QueueFull):
+        return ("queue_full", "capacity")
     if isinstance(exc, UnsupportedModelFeatureError):
         return ("unsupported_model_feature", "compatibility")
     if isinstance(exc, StellaReservedIdentifierError):
@@ -311,26 +315,64 @@ def _resolve_workspace(
     return supplied
 
 
+_BACKGROUND = {
+    "get_model_xml", "save_model", "render_diagram", "save_as_template",
+    "simulate", "compare_scenarios", "sensitivity_analysis", "calibrate",
+    "inspect_model", "validate_model", "build_model", "add_variables",
+    "read_model", "load_template", "list_templates", "get_template_info",
+}
+
+
 async def _run_tool(
-    name: str, handler: ToolHandler, args: dict, workspace_id: str | None,
+    name: str, handler: ToolHandler, args: dict, workspace_id: str | None, progress=None,
 ) -> CallToolResult:
+    store = _workspace_store
+    state = store.require(workspace_id) if workspace_id else None
+    background = name in _BACKGROUND
+    draft = state.fork() if state and background else None
+
+    def inactive():
+        return state is not None and store.inactive(state)
+
     with publication() as pending:
-        response = handler(args)
-        result = response if isinstance(response, CallToolResult) else CallToolResult(content=response)
-        if result.is_error:
+        def prepare():
+            response = handler(args)
+            result = response if isinstance(response, CallToolResult) else CallToolResult(content=response)
+            if not result.is_error:
+                if pending.commit:
+                    outputs = pending.describe()
+                    result.structured_content["outputs"] = outputs
+                    result.content[0].text += "\n" + "\n".join(
+                        f"{item['action'].capitalize()}: {item['path']}" for item in outputs
+                    )
+                _validate_success_result(name, result)
             return result
-        if pending.commit:
-            outputs = pending.describe()
-            result.structured_content["outputs"] = outputs
-            result.content[0].text += "\n" + "\n".join(
-                f"{item['action'].capitalize()}: {item['path']}" for item in outputs
-            )
-        _validate_success_result(name, result)
-        if pending.commit:
-            # Process pending cancellation before the synchronous commit decision.
-            await asyncio.sleep(0)
-            _workspace_store.require(workspace_id)
-            pending.commit()
+
+        if not background:
+            return prepare()
+        if progress:
+            await progress(0, 1, f"Starting {name}")
+        token = worker_state.set((workspace_id, draft) if draft else None)
+        try:
+            result = await jobs.compute(prepare, inactive)
+        except jobs.JobStopped:
+            result = None
+        finally:
+            worker_state.reset(token)
+        if progress and result is not None and not result.is_error:
+            await progress(1, 1, f"Validated {name}")
+        await asyncio.sleep(0)
+        if state:
+            store.require(workspace_id)
+        if result is None:
+            raise asyncio.CancelledError
+        if not result.is_error:
+            if pending.commit:
+                async with store.jobs.publication_lock:
+                    store.require(workspace_id)
+                    await jobs.commit(pending.commit)
+            if draft:
+                state.accept(draft)
         return result
 
 
@@ -339,8 +381,10 @@ async def call_tool(
     arguments: dict[str, Any] | None,
     *,
     protocol_version: str = "legacy",
+    progress=None,
 ) -> CallToolResult:
     """Call one registered tool; retained as a direct-test compatibility seam."""
+    _workspace_store.cleanup_expired()
     args = dict(arguments or {})
     try:
         if name == "create_workspace":
@@ -355,9 +399,7 @@ async def call_tool(
             workspace_id = args.get("workspace_id")
             if not isinstance(workspace_id, str):
                 raise WorkspaceNotFoundError("workspace_id is required")
-            lock = _workspace_store.lock_for(workspace_id)
-            async with lock:
-                _workspace_store.revoke(workspace_id)
+            _workspace_store.revoke(workspace_id)
             result = success_result(
                 f"Revoked workspace {workspace_id}",
                 {"workspace_id": workspace_id, "revoked": True},
@@ -374,22 +416,21 @@ async def call_tool(
             args.pop("workspace_id", None)
             _check_call_arguments(name, args)
             if name in _WORKSPACE_FREE_TOOLS:
-                return await _run_tool(name, handler, args, None)
-            else:
-                lock = _workspace_store.lock_for(workspace_id)
-                async with lock:
-                    # The workspace may have expired or been revoked while this
-                    # call waited behind another operation on the same lock.
-                    state = _workspace_store.require(workspace_id)
-                    previous = state.current_model_id
-                    token = current_workspace_id.set(workspace_id)
-                    try:
-                        return await _run_tool(name, handler, args, workspace_id)
-                    except Exception:
-                        state.current_model_id = previous
-                        raise
-                    finally:
-                        current_workspace_id.reset(token)
+                async with _workspace_store.jobs.admit(None):
+                    return await _run_tool(name, handler, args, None, progress)
+            lock = _workspace_store.lock_for(workspace_id)
+            admission = _workspace_store.jobs.admit(lock) if name in _BACKGROUND else lock
+            async with admission:
+                state = _workspace_store.require(workspace_id)
+                previous = state.current_model_id
+                token = current_workspace_id.set(workspace_id)
+                try:
+                    return await _run_tool(name, handler, args, workspace_id, progress)
+                except Exception:
+                    state.current_model_id = previous
+                    raise
+                finally:
+                    current_workspace_id.reset(token)
         if not result.is_error:
             _validate_success_result(name, result)
         return result
@@ -425,32 +466,52 @@ async def _on_call_tool(
         params.name,
         params.arguments,
         protocol_version=ctx.protocol_version,
+        progress=ctx.session.report_progress,
     )
+
+
+async def _resource_job(key: str | None, read: Callable):
+    store = _workspace_store
+    store.cleanup_expired()
+    async with store.jobs.admit(store.lock_for(key) if key else None):
+        state = store.require(key) if key else None
+        token = worker_state.set((key, state) if state else None)
+        try:
+            result = await jobs.compute(read, lambda: state is not None and store.inactive(state))
+        except jobs.JobStopped:
+            result = None
+        finally:
+            worker_state.reset(token)
+        if key:
+            store.require(key)
+        return result
 
 
 async def _on_list_resources(
     ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None
 ) -> ListResourcesResult:
     del params
-    models = (
-        _workspace_store.list(LEGACY_WORKSPACE_ID)
-        if ctx.protocol_version != LATEST_PROTOCOL_VERSION
-        else ()
-    )
-    return ListResourcesResult(resources=list_all_resources(models))
+    key = LEGACY_WORKSPACE_ID if ctx.protocol_version != LATEST_PROTOCOL_VERSION else None
+    try:
+        resources = await _resource_job(
+            key, lambda: list_all_resources(_workspace_store.list(key) if key else ())
+        )
+    except jobs.QueueFull as exc:
+        raise MCPError(code=INVALID_PARAMS, message=str(exc)) from exc
+    return ListResourcesResult(resources=resources)
 
 
 async def _on_read_resource(
     ctx: ServerRequestContext[Any], params: ReadResourceRequestParams
 ) -> ReadResourceResult:
     try:
-        content, mime_type = read_resource_content(
-            str(params.uri),
-            workspace_store=_workspace_store,
-            legacy_models=(
-                _workspace_store.list(LEGACY_WORKSPACE_ID)
-                if ctx.protocol_version != LATEST_PROTOCOL_VERSION
-                else ()
+        uri = str(params.uri)
+        key = resource_workspace(uri, legacy=ctx.protocol_version != LATEST_PROTOCOL_VERSION)
+        content, mime_type = await _resource_job(
+            key, lambda: read_resource_content(
+                uri,
+                workspace_store=_workspace_store,
+                legacy_models=_workspace_store.list(key) if key == LEGACY_WORKSPACE_ID else (),
             ),
         )
     except (ValueError, FileNotFoundError) as exc:

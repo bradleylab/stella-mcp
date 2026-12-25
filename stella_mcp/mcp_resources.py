@@ -110,6 +110,18 @@ def _model_resource(model: StellaModel, version: str) -> tuple[str, str]:
     return xml, "application/xml"
 
 
+def resource_workspace(uri: str, *, legacy: bool) -> str | None:
+    """Return the registry whose lock must cover this resource read."""
+    if uri.startswith(_WORKSPACE_SCHEME):
+        key = unquote(uri[len(_WORKSPACE_SCHEME):].partition("/")[0])
+        if not key or key == LEGACY_WORKSPACE_ID:
+            raise ValueError("Expected an explicit workspace identifier")
+        return key
+    if legacy and uri.startswith(_MODEL_SCHEME):
+        return LEGACY_WORKSPACE_ID
+    return None
+
+
 def read_resource_content(
     uri: str,
     legacy_models: Sequence[SessionModelEntry] = (),

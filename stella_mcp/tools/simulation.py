@@ -12,8 +12,8 @@ from typing import Any
 
 from mcp.types import Tool
 
-from ..analysis import compare_scenarios, sensitivity_analysis
-from ..calibrate import calibrate
+from ..analysis import MAX_SCENARIOS, MAX_SWEEP_RUNS, compare_scenarios, sensitivity_analysis
+from ..calibrate import MAX_DE_GENERATIONS, MAX_DE_POPSIZE, MAX_NFEV, calibrate
 from ..simulate import run_simulation
 from ..tool_results import success_result
 from .shared import (
@@ -83,6 +83,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                     "scenarios": {
                         "type": "array",
                         "minItems": 1,
+                        "maxItems": MAX_SCENARIOS,
                         "description": "Named override sets to compare (names must be unique)",
                         "items": {
                             "type": "object",
@@ -172,10 +173,12 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                                 "steps": {
                                     "type": "integer",
                                     "minimum": 2,
+                                    "maximum": MAX_SWEEP_RUNS,
                                     "description": "Number of evenly spaced sweep points",
                                 },
                                 "values": {
                                     "type": "array",
+                                    "maxItems": MAX_SWEEP_RUNS,
                                     "items": {"type": "number"},
                                     "minItems": 2,
                                     "description": (
@@ -228,6 +231,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "type": "integer",
                         "default": 200,
                         "minimum": 1,
+                        "maximum": MAX_SWEEP_RUNS,
                         "description": (
                             "Hard cap on total swept runs; the call errors "
                             "rather than truncating a larger sweep"
@@ -365,12 +369,14 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "type": "integer",
                         "default": 1000,
                         "minimum": 1,
+                        "maximum": MAX_NFEV,
                         "description": "least_squares function-evaluation cap",
                     },
                     "maxiter": {
                         "type": ["integer", "null"],
                         "default": 100,
                         "minimum": 1,
+                        "maximum": MAX_DE_GENERATIONS,
                         "description": (
                             "differential_evolution generation cap (default 100)"
                         ),
@@ -379,6 +385,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "type": "integer",
                         "default": 15,
                         "minimum": 1,
+                        "maximum": MAX_DE_POPSIZE,
                         "description": "differential_evolution population multiplier",
                     },
                     "seed": {

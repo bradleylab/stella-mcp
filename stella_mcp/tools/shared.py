@@ -318,7 +318,9 @@ def check_tool_arguments(name: str, args: dict[str, Any], validator: Any) -> Non
         return
     path = error.json_path.removeprefix("$.")
     message = error.message
-    if error.validator == "oneOf" and path.endswith("graphical_function"):
+    if error.validator == "maxItems":
+        message = f"must have at most {error.validator_value} entries"
+    elif error.validator == "oneOf" and path.endswith("graphical_function"):
         message = "supply exactly one of xscale or xpts"
     elif error.validator == "pattern" and error.path[-1] in {"start", "stop", "dt"}:
         message = "must be a finite number or numeric string"

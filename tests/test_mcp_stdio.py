@@ -122,9 +122,16 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                 "issues": [],
             }
 
+            events = []
+
+            async def progress(current, total, message):
+                events.append((current, total, message))
+
             rendered = await client.call_tool(
-                "render_diagram", {"model_id": "stdio_growth", **workspace}
+                "render_diagram", {"model_id": "stdio_growth", **workspace},
+                progress_callback=progress,
             )
+            assert events == [(0, 1, "Starting render_diagram"), (1, 1, "Validated render_diagram")]
             assert rendered.is_error is False
             assert rendered.structured_content["svg"].startswith("<svg")
             assert [block.type for block in rendered.content] == ["text"]

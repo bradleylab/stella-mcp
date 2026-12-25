@@ -101,6 +101,14 @@ optional caller-selected expiry, bounded expiry/revocation tombstones, and one
 `asyncio.Lock` per workspace. Handlers receive narrow operations through
 `HandlerContext`; they do not read or mutate registry dictionaries directly.
 
+Blocking tool and resource requests share a bounded worker pool. The event
+loop holds the workspace lock through computation, validation and publication.
+Workers read snapshots; imports and batch edits replace entries in a private
+registry until acceptance. Cancellation signals a cooperative stop, and the
+slot stays occupied until the worker exits. Revocation bypasses the queue.
+The last lifecycle check before accepting changes or starting publication
+is the commit decision; after that point publication runs to completion.
+
 MCP 2026-07-28 removes protocol sessions, so production state never depends on
 `server.request_context`, a transport object, or `id(session)`. Modern clients
 create an opaque workspace handle and send `workspace_id` with every stateful

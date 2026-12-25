@@ -194,6 +194,30 @@ For example, after reopening the copy:
 The individual calls below use that shorthand. With modern clients include
 the returned workspace ID on every stateful call.
 
+### Work limits and cancellation
+
+Each stdio process runs up to two expensive requests at once and admits
+eight more while they wait. Requests within a workspace run in order.
+If the queue is full, finish or cancel existing jobs before retrying.
+Workspace creation and revocation do not wait for a worker. The optional
+`ttl_seconds` is a fixed lifetime measured from creation, not an idle timer.
+Omit it for no automatic expiry.
+
+Cancellation, expiry or revocation before the commit decision discards
+staged files. Work already in a backend can take time to stop and still
+occupies a slot. After that decision the write finishes or recovers; if
+disconnected, check the output path before retrying.
+
+Split larger jobs when upgrading. No results are silently truncated to fit
+these limits:
+
+- At most 1,000,000 simulation time intervals, 200 comparison cases and
+  2,000 sweep runs (default `max_runs`: 200).
+- Calibration: `max_nfev` ≤ 10,000, `maxiter` ≤ 1,000 and `popsize` ≤ 100.
+  The differential evolution budget is at most 100,000 evaluations:
+  `(maxiter + 1) × max(5, popsize × parameter count)`. Polishing,
+  finite differences and initial/final checks can add backend calls.
+
 ## Available Tools
 
 ### Model Creation & I/O
