@@ -292,6 +292,9 @@ def _input_type(
     if "number" not in expected:
         return
     if isinstance(value, str):
+        # INF is an XMILE expression. Time strings still have a numeric-only pattern.
+        if "string" in expected and value.strip().upper() in {"INF", "+INF", "-INF"}:
+            return
         try:
             value = float(value)
         except ValueError:

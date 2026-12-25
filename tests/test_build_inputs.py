@@ -28,7 +28,7 @@ def call():
     ],
 )
 def test_equation_schemas_and_storage(call, kind, stage, field):
-    values = (1.125, "1.234567890123456789e-3", "TIME + 1")
+    values = (1.125, "1.234567890123456789e-3", "TIME + 1", "INF", "-INF")
     for index, value in enumerate(values):
         item = {"name": f"Item{index}", field: value}
         for action in ("add", "update"):
