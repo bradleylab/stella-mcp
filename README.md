@@ -40,7 +40,7 @@ pip install -e .
 ### Requirements
 
 - Python 3.10+
-- `mcp>=2.2.0,<3`
+- `mcp>=2.2.0,<3`, `jsonschema>=4.20` and `anyio>=4` (installed automatically)
 
 ### Upgrading an existing installation
 
@@ -882,6 +882,12 @@ Run it from a source checkout with:
 uv sync --locked --extra dev --extra sim
 uv run python -m pytest
 ```
+
+The installed-package checks exercise wheel and source installs with and
+without `[sim]` on Linux. On macOS and Windows, the installed-wheel checks
+cover stdio, competing writes and interrupted template recovery. The protocol
+cases use MCP 2026-07-28 with explicit workspaces and 2025-11-25 with a
+legacy default. These checks do not run the Stella desktop application.
 
 Pinned Stella-saved and external XMILE fixtures live under `tests/fixtures/` and
 run offline in CI. Generated reports, local planning files, and manual review

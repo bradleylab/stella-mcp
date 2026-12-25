@@ -16,7 +16,7 @@ structured tool result before returning it.
 | Layer | Modules | Dependency rule |
 | --- | --- | --- |
 | Model core | `model_types`, `model`, `model_layout`, `layout_graph`, `layout_router`, `layout_quality`, `layout_pipeline`, `xmile_features`, `xmile_parse`, `xmile_export`, `validator`, `render_svg` | Uses the Python standard library and project modules. It must not require simulation dependencies. |
-| MCP | `server`, `mcp_resources`, `tool_schemas`, `tool_handlers`, `tools/*`, `session_store` | Depends on `mcp`, `jsonschema`, and the model core. Importing the server must work with only core dependencies installed. |
+| MCP | `server`, `mcp_resources`, `tool_schemas`, `tool_handlers`, `tools/*`, `session_store` | Depends on `mcp`, `anyio`, `jsonschema`, and the model core. Importing the server must work with only core dependencies installed. |
 | Simulation | `simulate`, `analysis`, `calibrate` | Uses the optional `sim` extra: PySD, NumPy, pandas, and SciPy. Optional packages are imported only on simulation call paths. |
 
 The `sim` extra is an additive capability. Model creation, XMILE import/export,

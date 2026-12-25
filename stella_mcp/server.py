@@ -12,7 +12,6 @@ from mcp.server import Server, ServerRequestContext
 from mcp.server.stdio import stdio_server
 from mcp.types import (
     INVALID_PARAMS,
-    LATEST_PROTOCOL_VERSION,
     CallToolRequestParams,
     CallToolResult,
     GetPromptRequestParams,
@@ -277,9 +276,7 @@ register_tool_handlers(
     compat_warning_suffix=_compat_warning_suffix,
 )
 
-# Lifecycle dispatch is handled asynchronously in ``call_tool`` so revocation
-# can coordinate with the workspace lock.  Sentinels keep the public registry
-# complete for schema/handler parity checks.
+# Lifecycle calls bypass the queue. Keep sentinels for schema/handler parity checks.
 _TOOL_HANDLERS["create_workspace"] = lambda arguments: []
 _TOOL_HANDLERS["revoke_workspace"] = lambda arguments: []
 
@@ -292,6 +289,12 @@ def _validate_success_result(name: str, result: CallToolResult) -> None:
     Draft202012Validator(schema).validate(result.structured_content)
 
 
+def _explicit_workspaces(protocol_version: str) -> bool:
+    # MCP negotiates ISO date versions. A future SDK default must not make
+    # a 2026-07-28 caller fall back to the shared compatibility workspace.
+    return protocol_version != "legacy" and protocol_version >= "2026-07-28"
+
+
 def _resolve_workspace(
     name: str,
     arguments: dict[str, Any],
@@ -300,10 +303,10 @@ def _resolve_workspace(
 ) -> str:
     """Resolve explicit modern routing or the documented legacy fallback."""
     supplied = arguments.get("workspace_id")
-    modern = protocol_version == LATEST_PROTOCOL_VERSION
+    modern = _explicit_workspaces(protocol_version)
     if name in _WORKSPACE_FREE_TOOLS:
         return LEGACY_WORKSPACE_ID
-    if supplied is None:
+    if "workspace_id" not in arguments:
         if modern:
             raise WorkspaceNotFoundError(
                 "workspace_id is required for stateful MCP 2026-07-28 tool calls"
@@ -311,6 +314,8 @@ def _resolve_workspace(
         return LEGACY_WORKSPACE_ID
     if not isinstance(supplied, str):
         raise WorkspaceNotFoundError("workspace_id must be a string")
+    if modern and supplied == LEGACY_WORKSPACE_ID:
+        raise WorkspaceNotFoundError("Use a workspace_id returned by create_workspace")
     _workspace_store.require(supplied)
     return supplied
 
@@ -323,6 +328,20 @@ _BACKGROUND = {
 }
 
 
+async def _compute(store, workspace_id, state, work, *, draft=None):
+    """Bind the worker's view while monitoring the original workspace."""
+    token = worker_state.set((workspace_id, draft or state) if state else None)
+    try:
+        return await jobs.compute(work, lambda: state is not None and store.inactive(state))
+    except jobs.JobStopped:
+        # Recheck the live registry outside the worker to classify the stop.
+        pass
+    finally:
+        worker_state.reset(token)
+    store.require(workspace_id)
+    raise asyncio.CancelledError
+
+
 async def _run_tool(
     name: str, handler: ToolHandler, args: dict, workspace_id: str | None, progress=None,
 ) -> CallToolResult:
@@ -331,48 +350,39 @@ async def _run_tool(
     background = name in _BACKGROUND
     draft = state.fork() if state and background else None
 
-    def inactive():
-        return state is not None and store.inactive(state)
-
     with publication() as pending:
         def prepare():
             response = handler(args)
             result = response if isinstance(response, CallToolResult) else CallToolResult(content=response)
-            if not result.is_error:
-                if pending.commit:
-                    outputs = pending.describe()
-                    result.structured_content["outputs"] = outputs
-                    result.content[0].text += "\n" + "\n".join(
-                        f"{item['action'].capitalize()}: {item['path']}" for item in outputs
-                    )
-                _validate_success_result(name, result)
+            if result.is_error:
+                return result
+            if pending.commit:
+                outputs = pending.describe()
+                result.structured_content["outputs"] = outputs
+                result.content[0].text += "\n" + "\n".join(
+                    f"{item['action'].capitalize()}: {item['path']}" for item in outputs
+                )
+            _validate_success_result(name, result)
             return result
 
         if not background:
             return prepare()
         if progress:
             await progress(0, 1, f"Starting {name}")
-        token = worker_state.set((workspace_id, draft) if draft else None)
-        try:
-            result = await jobs.compute(prepare, inactive)
-        except jobs.JobStopped:
-            result = None
-        finally:
-            worker_state.reset(token)
-        if progress and result is not None and not result.is_error:
+        result = await _compute(store, workspace_id, state, prepare, draft=draft)
+        if progress and not result.is_error:
             await progress(1, 1, f"Validated {name}")
         await asyncio.sleep(0)
         if state:
             store.require(workspace_id)
-        if result is None:
-            raise asyncio.CancelledError
-        if not result.is_error:
-            if pending.commit:
-                async with store.jobs.publication_lock:
-                    store.require(workspace_id)
-                    await jobs.commit(pending.commit)
-            if draft:
-                state.accept(draft)
+        if result.is_error:
+            return result
+        if pending.commit:
+            async with store.jobs.publication_lock:
+                store.require(workspace_id)
+                await jobs.commit(pending.commit)
+        if draft:
+            state.accept(draft)
         return result
 
 
@@ -454,7 +464,7 @@ async def _on_list_tools(
     del params
     return ListToolsResult(
         tools=build_tool_definitions(
-            require_workspace_id=ctx.protocol_version == LATEST_PROTOCOL_VERSION
+            require_workspace_id=_explicit_workspaces(ctx.protocol_version)
         )
     )
 
@@ -475,13 +485,7 @@ async def _resource_job(key: str | None, read: Callable):
     store.cleanup_expired()
     async with store.jobs.admit(store.lock_for(key) if key else None):
         state = store.require(key) if key else None
-        token = worker_state.set((key, state) if state else None)
-        try:
-            result = await jobs.compute(read, lambda: state is not None and store.inactive(state))
-        except jobs.JobStopped:
-            result = None
-        finally:
-            worker_state.reset(token)
+        result = await _compute(store, key, state, read)
         if key:
             store.require(key)
         return result
@@ -491,7 +495,7 @@ async def _on_list_resources(
     ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None
 ) -> ListResourcesResult:
     del params
-    key = LEGACY_WORKSPACE_ID if ctx.protocol_version != LATEST_PROTOCOL_VERSION else None
+    key = None if _explicit_workspaces(ctx.protocol_version) else LEGACY_WORKSPACE_ID
     try:
         resources = await _resource_job(
             key, lambda: list_all_resources(_workspace_store.list(key) if key else ())
@@ -506,7 +510,7 @@ async def _on_read_resource(
 ) -> ReadResourceResult:
     try:
         uri = str(params.uri)
-        key = resource_workspace(uri, legacy=ctx.protocol_version != LATEST_PROTOCOL_VERSION)
+        key = resource_workspace(uri, legacy=not _explicit_workspaces(ctx.protocol_version))
         content, mime_type = await _resource_job(
             key, lambda: read_resource_content(
                 uri,

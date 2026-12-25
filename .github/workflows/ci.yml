@@ -19,7 +19,18 @@ jobs:
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
           python-version: "3.12"
-      - run: uv run --locked --extra dev --extra sim python -m pytest tests/test_publication.py tests/test_template_recovery.py tests/test_csv_publication.py tests/test_edit_safety.py
+      - name: Exercise installed wheel with simulation and competing writes
+        shell: bash
+        run: |
+          uv build --wheel
+          uv venv .package-venv --python 3.12
+          target=.package-venv/bin/python
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            target=.package-venv/Scripts/python.exe
+          fi
+          wheel=(dist/*.whl)
+          uv pip install --python "$target" "${wheel[0]}[sim]" pytest
+          "$target" -I scripts/check_installed_mcp.py --python "$target" --expected-version "$(uv version --short)" --profile sim --regression
 
   test:
     runs-on: ubuntu-latest

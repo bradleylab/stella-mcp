@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import importlib.util
 import json
 import sys
 import xml.etree.ElementTree as ET
@@ -15,7 +16,6 @@ from mcp import StdioServerParameters
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
 from mcp.shared.exceptions import MCPError
-from mcp.types import LATEST_PROTOCOL_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -54,16 +54,23 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             assert client.server_info is not None
             assert client.server_info.name == "stella-mcp"
             if mode == "legacy":
-                assert client.protocol_version != LATEST_PROTOCOL_VERSION
+                assert client.protocol_version == "2025-11-25"
                 workspace: dict[str, str] = {}
             else:
-                assert client.protocol_version == LATEST_PROTOCOL_VERSION
+                assert client.protocol_version == "2026-07-28"
                 missing = await client.call_tool("build_model", GROWTH_MODEL)
                 assert missing.is_error is True
                 assert missing.structured_content["error"]["code"] == "workspace_not_found"
                 created = await client.call_tool("create_workspace", {})
                 assert created.is_error is False
                 workspace = {"workspace_id": created.structured_content["workspace_id"]}
+
+            for bad in (None, "", "invalid"):
+                rejected = await client.call_tool("list_models", {"workspace_id": bad})
+                assert rejected.structured_content["error"]["code"] == "workspace_not_found"
+            expired = await client.call_tool("create_workspace", {"ttl_seconds": 1e-9})
+            stale = await client.call_tool("list_models", expired.structured_content)
+            assert stale.structured_content["error"]["code"] == "workspace_expired"
 
             tools = await client.list_tools()
             tool_names = {tool.name for tool in tools.tools}
@@ -112,6 +119,17 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             assert built.structured_content["model_id"] == "stdio_growth"
             assert built.structured_content["validation"]["passed"] is True
 
+            other = (await client.call_tool("create_workspace", {})).structured_content
+            created = await client.call_tool("create_model", {
+                "model_id": "stdio_growth", "name": "Separate", **other,
+            })
+            assert not created.is_error
+            separate = await client.call_tool("inspect_model", other)
+            assert separate.structured_content["model"]["name"] == "Separate"
+            assert not (await client.call_tool("revoke_workspace", other)).is_error
+            revoked = await client.call_tool("list_models", other)
+            assert revoked.structured_content["error"]["code"] == "workspace_revoked"
+
             validated = await client.call_tool(
                 "validate_model", {"model_id": "stdio_growth", **workspace}
             )
@@ -122,10 +140,28 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                 "issues": [],
             }
 
+            simulation = await client.call_tool("simulate", {"include": ["Population"], **workspace})
+            if importlib.util.find_spec("pysd") is None:
+                assert simulation.structured_content["error"]["code"] == "sim_dependency_missing"
+                assert "stella-mcp[sim]" in simulation.content[0].text
+            else:
+                assert not simulation.is_error
+                points = simulation.structured_content["series"][0]["points"]
+                assert [pt["value"] for pt in points] == pytest.approx(
+                    [100, 110, 121, 133.1, 146.41, 161.051]
+                )
+
             events = []
 
             async def progress(current, total, message):
                 events.append((current, total, message))
+
+            limited = await client.call_tool("calibrate", {
+                "max_nfev": 10001, "observations": {"csv_path": "not-read.csv"},
+                "parameters": [{"name": "growth_rate"}], **workspace,
+            })
+            assert limited.structured_content["error"]["code"] == "invalid_input"
+            assert "10000" in limited.content[0].text
 
             rendered = await client.call_tool(
                 "render_diagram", {"model_id": "stdio_growth", **workspace},

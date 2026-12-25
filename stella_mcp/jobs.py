@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from typing import TypeVar
 
@@ -33,33 +33,23 @@ class Jobs:
     def __init__(self) -> None:
         self._slots = asyncio.Semaphore(WORKERS)
         self._waiting = 0
-        # Serialize identity checks and replacements across workspaces.
         self.publication_lock = asyncio.Lock()
 
     @asynccontextmanager
     async def admit(self, lock: asyncio.Lock | None):
-        # Count requests waiting on the same workspace as well as on the pool.
         if self._waiting >= MAX_WAITING and (self._slots.locked() or (lock and lock.locked())):
             raise QueueFull(
                 f"Queue full ({MAX_WAITING} waiting); finish or cancel an existing job."
             )
         self._waiting += 1
-        acquired = False
-        try:
+        async with AsyncExitStack() as held:
             try:
                 if lock:
-                    await lock.acquire()
-                    acquired = True
-                await self._slots.acquire()
+                    await held.enter_async_context(lock)
+                await held.enter_async_context(self._slots)
             finally:
                 self._waiting -= 1
-            try:
-                yield
-            finally:
-                self._slots.release()
-        finally:
-            if acquired:
-                lock.release()
+            yield
 
 
 async def compute(work: Callable[[], _T], expired: Callable[[], bool]) -> _T:

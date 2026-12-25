@@ -8,6 +8,7 @@ import asyncio
 import importlib.metadata
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -17,15 +18,13 @@ from typing import Any
 from mcp import StdioServerParameters
 from mcp.client import Client
 from mcp.client.stdio import stdio_client
-from mcp.types import LATEST_PROTOCOL_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def _interpreter_path(value: str | Path) -> Path:
     """Make an interpreter path absolute without resolving a venv symlink."""
-    path = Path(value)
-    return path if path.is_absolute() else Path.cwd() / path
+    return Path(os.path.abspath(value))
 
 
 def _subprocess_env() -> dict[str, str]:
@@ -41,6 +40,7 @@ def _probe_installed_artifact(
 ) -> dict[str, Any]:
     probe = """
 import importlib.metadata
+import importlib.util
 import json
 import pathlib
 import stella_mcp
@@ -52,6 +52,7 @@ print(json.dumps({
     "executable": sys.executable,
     "module_file": str(pathlib.Path(stella_mcp.__file__).resolve()),
     "module_version": stella_mcp.__version__,
+    "simulation": importlib.util.find_spec("pysd") is not None,
     "purelib": str(pathlib.Path(sysconfig.get_paths()["purelib"]).resolve()),
 }))
 """
@@ -112,11 +113,11 @@ async def _exercise(
         required = set(catalog["build_model"].input_schema.get("required", []))
 
         if mode == "legacy":
-            assert client.protocol_version != LATEST_PROTOCOL_VERSION
+            assert client.protocol_version == "2025-11-25"
             assert "workspace_id" not in required
             workspace: dict[str, str] = {}
         else:
-            assert client.protocol_version == LATEST_PROTOCOL_VERSION
+            assert client.protocol_version == "2026-07-28"
             assert "workspace_id" in required
             created = await client.call_tool("create_workspace", {})
             assert not created.is_error
@@ -153,6 +154,21 @@ async def _run(
     )
 
 
+def _regression(python: Path, cwd: Path, env: dict[str, str]) -> None:
+    """Run the public examples, races and restart tests without a source tree."""
+    tests = cwd / "tests"
+    tests.mkdir()
+    shutil.copyfile(ROOT / "README.md", cwd / "README.md")
+    for name in (
+        "test_mcp_stdio", "test_edit_safety", "test_publication", "test_csv_publication",
+        "test_template_recovery", "test_job_scheduling", "test_numerical_fidelity",
+    ):
+        shutil.copyfile(ROOT / "tests" / f"{name}.py", tests / f"{name}.py")
+    subprocess.run(
+        [str(python), "-I", "-m", "pytest", "-q", "tests"], cwd=cwd, env=env, check=True,
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True, help="Python from the clean installed environment")
@@ -161,6 +177,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default=importlib.metadata.version("stella-mcp"),
         help="Package and server version required from the installed environment",
     )
+    parser.add_argument("--regression", action="store_true", help="Run installed tests with pytest")
+    parser.add_argument("--profile", choices=("core", "sim"))
     args = parser.parse_args(argv)
     python = _interpreter_path(args.python)
     env = _subprocess_env()
@@ -172,6 +190,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _validate_installed_probe(
             probe, python=python, expected_version=args.expected_version
         )
+        if args.profile:
+            assert probe["simulation"] == (args.profile == "sim"), probe
         asyncio.run(
             _run(
                 python,
@@ -180,6 +200,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 expected_version=args.expected_version,
             )
         )
+        if args.regression:
+            _regression(python, server_cwd, env)
     print(
         "installed MCP smoke passed from isolated cwd: "
         f"{args.expected_version}; modern + legacy; 44 tools; no Code Mode"

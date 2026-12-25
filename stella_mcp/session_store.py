@@ -103,9 +103,10 @@ class WorkspaceStore:
         }
         self._tombstones: OrderedDict[str, _TombstoneReason] = OrderedDict()
 
-    def _remember_tombstone(
+    def _retire(
         self, workspace_id: str, reason: _TombstoneReason
     ) -> None:
+        self._workspaces.pop(workspace_id).closed.set()
         self._tombstones[workspace_id] = reason
         self._tombstones.move_to_end(workspace_id)
         while len(self._tombstones) > self._tombstone_limit:
@@ -142,8 +143,7 @@ class WorkspaceStore:
         if state is None:
             raise WorkspaceNotFoundError(f"Unknown workspace_id '{workspace_id}'")
         if state.expires_at is not None and self._clock() >= state.expires_at:
-            self._workspaces.pop(workspace_id).closed.set()
-            self._remember_tombstone(workspace_id, "expired")
+            self._retire(workspace_id, "expired")
             raise WorkspaceExpiredError(f"Workspace '{workspace_id}' has expired")
         return state
 
@@ -152,8 +152,7 @@ class WorkspaceStore:
         if workspace_id == LEGACY_WORKSPACE_ID:
             raise WorkspaceError("The legacy compatibility workspace cannot be revoked")
         self.require(workspace_id)
-        self._workspaces.pop(workspace_id).closed.set()
-        self._remember_tombstone(workspace_id, "revoked")
+        self._retire(workspace_id, "revoked")
 
     def lock_for(self, workspace_id: str) -> asyncio.Lock:
         """Return the lifecycle-bound serialization lock for a workspace."""
@@ -258,8 +257,7 @@ class WorkspaceStore:
             and now >= state.expires_at
         ]
         for workspace_id in expired:
-            self._workspaces.pop(workspace_id).closed.set()
-            self._remember_tombstone(workspace_id, "expired")
+            self._retire(workspace_id, "expired")
         return len(expired)
 
     def clear(self, workspace_id: str | None = None) -> None:

@@ -66,3 +66,10 @@ def test_protocol_smokes_reuse_one_isolated_server_cwd(monkeypatch, tmp_path: Pa
     assert [mode for _, mode, _ in calls] == ["auto", "legacy"]
     assert all(call[2]["server_cwd"] == server_cwd for call in calls)
     assert all(call[2]["env"] == env for call in calls)
+
+
+def test_interpreter_path_accepts_sibling_env(tmp_path, monkeypatch):
+    source = tmp_path / "source"
+    source.mkdir()
+    monkeypatch.chdir(source)
+    assert _interpreter_path("../venv/bin/python") == tmp_path / "venv/bin/python"
