@@ -677,6 +677,9 @@ def test_same_spelling_for_another_owners_table_cannot_be_repaired_by_guessing(t
     assert "aux[1]" in message and "aux[2].gf" in message
     with pytest.raises(ValueError, match="reimport"):
         model.rename_variable("Rate", "Price")
+    with pytest.raises(ValueError, match="Ambiguous reference"):
+        model.delete_variable("Curve")
+    assert "Curve" in model.auxs
     assert model.auxs["Output"].equation == "RATE"
     with pytest.raises(ValueError, match="reimport"):
         model.to_xml()

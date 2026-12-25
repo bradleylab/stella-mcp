@@ -678,6 +678,10 @@ class StellaModel:
             raise ValueError(f"Variable '{name}' does not exist")
 
         self._needs_exact_repair(norm_name)
+        owner = self.flows.get(norm_name) or self.auxs.get(norm_name)
+        table = owner.graphical_function if owner else None
+        if table and table.name and identifier_key(table.name) != identifier_key(name):
+            self._needs_exact_repair(self._normalize_name(table.name), table=True)
         refs = self._equation_reference_sites(norm_name)
         if refs:
             ref_str = ", ".join(refs[:3])
