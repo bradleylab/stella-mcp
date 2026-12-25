@@ -290,6 +290,9 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         n_flows = len(model.flows)
         n_aux = len(model.auxs)
         warning_suffix = compat_warning_suffix(model.compatibility_warnings)
+        if model.invalid_settings:
+            fields = ", ".join(sorted(model.invalid_settings))
+            warning_suffix += f" Use set_sim_specs to repair {fields} before saving or simulating."
         return success_result(
             (
                 f"Loaded model '{model.name}' as model_id={model_id} "

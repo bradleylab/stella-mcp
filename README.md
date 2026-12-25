@@ -70,6 +70,10 @@ client uses, then restart the client.
   A successful write reports each final path and whether it was created or
   replaced. A template's model and metadata are one output set. If recovery
   fails, preserve the files and follow the error message before trying again.
+  Use a writable filesystem with hard links for new files and template
+  transactions. New files are private by default on POSIX. Replacement
+  preserves ordinary permission bits when owner and group match; review
+  sharing settings and ACLs before replacing a shared file.
 - **Target edits explicitly.** If B is current, inspecting, rendering, exporting
   or simulating A leaves B current. Pass `"model_id": "A"` on the edit itself.
   Deleting B leaves no current model. Opening or creating a model still selects it.
@@ -78,6 +82,9 @@ client uses, then restart the client.
   spellings equivalent. For separate imported declarations, use the exact name
   to rename one, check its references and validate again. If the import says a
   declaration could not be retained, correct the original file and reimport.
+- **Repair invalid time settings.** A permissive import can show a fallback
+  start, stop or time step. Correct each flagged field with `set_sim_specs`
+  before simulating or saving.
 
 ## Configuration
 

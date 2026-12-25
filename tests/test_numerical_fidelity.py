@@ -663,3 +663,64 @@ def test_standalone_tables_cannot_bypass_numerical_checks(tmp_path):
         model.to_xml(compat_mode="strict")
     with pytest.raises(ValueError, match="standalone_lookups"):
         run_simulation(model)
+
+
+def test_same_spelling_for_another_owners_table_cannot_be_repaired_by_guessing(tmp_path):
+    file = tmp_path / "ambiguous.stmx"
+    file.write_text("""<xmile><model><variables>
+        <aux name="Rate"><eqn>1</eqn></aux>
+        <aux name="Curve"><eqn>TIME</eqn><gf name="Rate"><xpts>1,2</xpts>
+        <ypts>2,3</ypts></gf></aux><aux name="Output"><eqn>RATE</eqn></aux>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(file))
+    message = " ".join(model.identifier_collisions())
+    assert "aux[1]" in message and "aux[2].gf" in message
+    with pytest.raises(ValueError, match="reimport"):
+        model.rename_variable("Rate", "Price")
+    assert model.auxs["Output"].equation == "RATE"
+    with pytest.raises(ValueError, match="reimport"):
+        model.to_xml()
+
+
+@pytest.mark.parametrize("kind", ["aux", "flow", "stock"])
+def test_view_uses_unique_equivalent_spelling(tmp_path, kind):
+    file = tmp_path / "view.stmx"
+    file.write_text(f"""<xmile><model><variables>
+        <{kind} name="Flow Rate"><eqn>1</eqn></{kind}></variables>
+        <views><view><{kind} name="flow__rate" x="93" y="58"/></view></views>
+        </model></xmile>""")
+    model = parse_stmx(str(file), compat_mode="strict")
+    item = getattr(model, kind + "s")["Flow_Rate"]
+    assert (item.x, item.y, item.position_source) == (93, 58, "user")
+
+
+def test_permissive_time_repair_requires_explicit_values(tmp_path):
+    from stella_mcp.simulate import check_simulation_model
+
+    file = tmp_path / "bad-step.stmx"
+    file.write_text("""<xmile><sim_specs><start>bad</start><dt>NaN</dt></sim_specs>
+        <model><variables><stock name="S"><eqn>1</eqn></stock></variables></model></xmile>""")
+    model = parse_stmx(str(file))
+    assert any(e.category == "invalid_sim_specs" for e in validate_model(model))
+    model.set_sim_specs(start=0)
+    for operation in [lambda: check_simulation_model(model), lambda: model.to_xml(compat_mode="strict"),
+                      lambda: model.to_xml()]:
+        with pytest.raises(ValueError, match="dt"):
+            operation()
+    model.set_sim_specs(dt=1)
+    check_simulation_model(model)
+    assert not any(e.category == "invalid_sim_specs" for e in validate_model(model))
+    assert model.to_xml(compat_mode="strict")
+
+
+def test_backend_display_names_do_not_change_authored_spelling():
+    pytest.importorskip("pysd")
+    model = StellaModel("Names")
+    model.set_sim_specs(start=0, stop=2, dt=1)
+    model.add_stock("Stored_water", "1")
+    model.add_aux("growth_rate", "1")
+    model.add_flow("flow_in", "growth_rate", to_stock="Stored_water")
+    assert _series(run_simulation(model))["Stored water"] == [1, 2, 3]
+    assert _series(run_simulation(model, overrides={"growth_rate": 2}))["Stored water"] == [1, 3, 5]
+    assert 'name="Stored_water"' in model.to_xml()
+    assert 'name="growth_rate"' in model.to_xml()

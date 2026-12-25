@@ -16,11 +16,11 @@ from typing import Any
 #   https://iseesystems.com/resources/help/v2/Content/08-Reference/07-Builtins/Overview_Builtins.htm
 
 # XMILE v1.0 spec: operators/keywords, constants, and built-in functions.
-_XMILE_SPEC_TOKENS = {
-    # Keywords and operators
-    "IF", "THEN", "ELSE", "AND", "OR", "NOT", "MOD",
-    # Constants
-    "PI", "INF",
+_BARE_BUILTINS = {
+    "IF", "THEN", "ELSE", "AND", "OR", "NOT", "MOD", "PI", "INF",
+    "DT", "STARTTIME", "STOPTIME", "TIME", "SELF",
+}
+_XMILE_SPEC_TOKENS = _BARE_BUILTINS | {
     # Mathematical
     "ABS", "ARCCOS", "ARCSIN", "ARCTAN", "COS", "EXP", "INT",
     "LN", "LOG10", "MAX", "MIN", "SIN", "SQRT", "TAN",
@@ -31,10 +31,8 @@ _XMILE_SPEC_TOKENS = {
     "SMTH1", "SMTH3", "SMTHN", "TREND",
     # Test input
     "PULSE", "RAMP", "STEP",
-    # Time
-    "DT", "STARTTIME", "STOPTIME", "TIME",
     # Miscellaneous
-    "INIT", "PREVIOUS", "SELF",
+    "INIT", "PREVIOUS",
 }
 
 # Stella builtins beyond the XMILE spec (isee builtin reference, v2).
@@ -135,10 +133,12 @@ def extract_quoted_references(equation: str) -> set[str]:
     }
 
 
-def _is_function(match: re.Match[str]) -> bool:
+def _is_builtin(match: re.Match[str]) -> bool:
     word = match["word"]
     return bool(
-        word and word.upper() in STELLA_RESERVED_TOKENS and _CALL.match(match.string, match.end())
+        word and (word.upper() in _BARE_BUILTINS or (
+            word.upper() in STELLA_RESERVED_TOKENS and _CALL.match(match.string, match.end())
+        ))
     )
 
 
@@ -161,7 +161,7 @@ def replace_identifier(
 
     def replace(match: re.Match[str]) -> str:
         token = match["word"] or match["quoted"]
-        if token and not _is_function(match):
+        if token and not _is_builtin(match):
             if token.replace(" ", "_") == old_key or (
                 not exact_only and identifier_key(token) == identifier_key(old_key)
             ):
@@ -186,7 +186,7 @@ def _initialized_calls(equation: str) -> set[int]:
             start, position, count = stack.pop()
             if count == position:
                 starts.add(start)
-        initial_arg = _INITIAL_ARG.get(match[0].upper()) if _is_function(match) else None
+        initial_arg = _INITIAL_ARG.get(match[0].upper()) if _is_builtin(match) else None
     return starts
 
 
@@ -218,7 +218,7 @@ def extract_variable_references(
         elif match[0] == ",":
             if delayed:
                 delayed[-1] = False
-        elif not _is_function(match) and not any(delayed):
+        elif not _is_builtin(match) and not any(delayed):
             token = match["word"] or match["quoted"]
             if not token.strip():
                 continue

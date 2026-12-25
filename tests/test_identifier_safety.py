@@ -198,3 +198,24 @@ def test_builtin_sir_uses_stella_safe_parameter_names():
         issue for issue in validate_model(model) if issue.category == "reserved_identifier"
     ]
     model.to_xml(auto_layout=False, compat_mode="strict")
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_delete_must_not_bind_ambiguous_equation_to_survivor(tmp_path, force):
+    path = tmp_path / "ambiguous.xmile"
+    path.write_text("""<xmile><model><variables>
+        <aux name="Rate"><eqn>1</eqn></aux><aux name="rate"><eqn>2</eqn></aux>
+        <aux name="Total"><eqn>RATE</eqn></aux></variables></model></xmile>""")
+    model = parse_stmx(str(path))
+    with pytest.raises(ValueError, match="Ambiguous reference"):
+        model.delete_variable("Rate", force=force)
+    assert "Rate" in model.auxs and model.identifier_collisions()
+
+
+@pytest.mark.parametrize("name", ["if", "time", "PI"])
+def test_renaming_reserved_names_preserves_operators_and_constants(name):
+    m = StellaModel()
+    m.add_aux(name, "3")
+    m.add_aux("Value", f'IF TIME > PI THEN "{name}" ELSE 0')
+    m.rename_variable(name, "Price")
+    assert m.auxs["Value"].equation == 'IF TIME > PI THEN "Price" ELSE 0'

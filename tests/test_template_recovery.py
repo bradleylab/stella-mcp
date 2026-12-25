@@ -314,3 +314,21 @@ def test_locked_model_restores_sidecar_windows(pair):
         save_user_template("demo", StellaModel("new"), overwrite=True)
     assert _snapshot(pair) == before
     assert _artifacts(pair) == set()
+
+
+def test_read_only_directory_without_a_lock_can_be_read_unless_recovery_pending(pair, monkeypatch):
+    pair[0].write_text(StellaModel("ReadOnly").to_xml())
+    original = os.open
+
+    def read_only(path, flags, *args, **kwargs):
+        if str(path).endswith(".lock"):
+            raise PermissionError(13, "read only")
+        return original(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", read_only)
+    assert list_templates(source="user")[0].name == "demo"
+    assert load_template_model("demo")[1].name == "ReadOnly"
+    assert not _artifacts(pair)
+    pair[0].with_name(".stella-demo.pending").write_text("pending")
+    with pytest.raises(ValueError, match="recover"):
+        list_templates(source="user")

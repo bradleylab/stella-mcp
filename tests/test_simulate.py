@@ -300,3 +300,14 @@ def test_series_summary_excludes_non_finite_values():
     summary, flagged = _series_summary([3.0, 4.0])
     assert flagged is False
     assert summary == {"initial": 3.0, "final": 4.0, "min": 3.0, "max": 4.0}
+
+
+@pytest.mark.parametrize("name,equation", [("Flow Rate", "FLOW__RATE"), ("Straße", "STRASSE")])
+def test_simulation_aliases_match_the_declared_spelling(name, equation):
+    model = StellaModel()
+    model.set_sim_specs(start=0, stop=1, dt=1)
+    model.add_stock("Amount", 0)
+    model.add_aux(name, 4)
+    model.add_flow("Growth", equation, to_stock="Amount")
+    assert run_simulation(model)["series"][0]["summary"]["final"] == 4
+    assert model.flows["Growth"].equation == equation

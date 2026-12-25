@@ -9,6 +9,7 @@ from pathlib import Path
 from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
+    identifier_key,
 )
 from .model import StellaModel
 from .model_types import (
@@ -262,6 +263,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             attrs = collect_extra_attrs(node, {"reciprocal"} if field == "dt" else set())
             if attrs:
                 model.xml_section_attrs[field] = attrs
+            model.invalid_settings.add(field)
             value = parse_optional_float(node.text or "", f"sim_specs.{field}")
             if value is None:
                 continue
@@ -280,6 +282,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                         compat_issue("sim_specs.dt reciprocal produces a non-finite time step")
                         continue
             setattr(model.sim_specs, field, value)
+            model.invalid_settings.remove(field)
 
         method = sim_specs.get("method")
         if method:
@@ -607,12 +610,18 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 ET.tostring(style_elem, encoding="unicode") for style_elem in inner_styles[1:]
             )
 
+        def view_key(name: str, variables: dict) -> str:
+            key = model.reference_key(name)
+            if key not in variables and any(identifier_key(k) == identifier_key(name) for k in variables):
+                compat_issue(f"Ambiguous view reference {name!r}; use an exact variable name.")
+            return key
+
         # Extract stock positions from view
         for stock_elem in findall_children(view, "stock", all_namespaces=True):
             parsed_name = parse_required_name(stock_elem, "view.stock")
             if parsed_name is None:
                 continue
-            _, norm_name = parsed_name
+            norm_name = view_key(parsed_name[0], model.stocks)
             x_attr = parse_optional_float(stock_elem.get("x"), f"view.stock[{norm_name}].x")
             y_attr = parse_optional_float(stock_elem.get("y"), f"view.stock[{norm_name}].y")
             width_attr = parse_optional_float(
@@ -664,7 +673,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             parsed_name = parse_required_name(flow_elem, "view.flow")
             if parsed_name is None:
                 continue
-            _, norm_name = parsed_name
+            norm_name = view_key(parsed_name[0], model.flows)
             x_attr = parse_optional_float(flow_elem.get("x"), f"view.flow[{norm_name}].x")
             y_attr = parse_optional_float(flow_elem.get("y"), f"view.flow[{norm_name}].y")
             if norm_name in model.flows:
@@ -705,7 +714,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             parsed_name = parse_required_name(aux_elem, "view.aux")
             if parsed_name is None:
                 continue
-            _, norm_name = parsed_name
+            norm_name = view_key(parsed_name[0], model.auxs)
             x_attr = parse_optional_float(aux_elem.get("x"), f"view.aux[{norm_name}].x")
             y_attr = parse_optional_float(aux_elem.get("y"), f"view.aux[{norm_name}].y")
             if norm_name in model.auxs:

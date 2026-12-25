@@ -246,7 +246,7 @@ def _read_template(path: Path, source: str) -> Iterator[TemplateInfo | None]:
         metadata = _builtin_metadata().get(_canonical_template_name(path.stem), {})
         yield _build_template_info(path, source, metadata)
         return
-    with template_guard(path):
+    with template_guard(path, reading=True):
         if path.is_file():
             yield _build_template_info(path, source, _read_json(_metadata_sidecar_path(path)))
         else:

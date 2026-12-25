@@ -95,3 +95,30 @@ def test_abandoned_staging_never_publishes(tmp_path):
             with output.open_text() as stream:
                 stream.write("not authorized")
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_replacement_preserves_access_mode(tmp_path):
+    path = tmp_path / "shared.csv"
+    path.write_text("old")
+    path.chmod(0o640)
+    with staged_output(path, True) as output:
+        with output.open_text() as stream:
+            stream.write("updated")
+    assert path.stat().st_mode & 0o777 == 0o640
+
+
+def test_missing_link_support_leaves_no_partial_file(tmp_path, monkeypatch):
+    import errno
+
+    def unsupported(*args, **kwargs):
+        raise OSError(errno.ENOTSUP, "Unsupported")
+
+    monkeypatch.setattr(os, "link", unsupported)
+    path = tmp_path / "new.csv"
+    with pytest.raises(OSError, match="hard links"):
+        with staged_output(path, False) as output:
+            assert not list(tmp_path.iterdir())
+            with output.open_text() as stream:
+                stream.write("data")
+    assert not list(tmp_path.iterdir())

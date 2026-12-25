@@ -7,6 +7,7 @@ its original identity. The completion marker is a second link to the journal.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -166,14 +167,29 @@ def _recover(model: Path) -> None:
 
 
 @contextmanager
-def template_guard(model: Path) -> Iterator[None]:
+def template_guard(model: Path, *, reading: bool = False) -> Iterator[None]:
     """Serialize cooperating readers/writers by name; process death releases the lock."""
     lock = _private(model, "lock")
     try:
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError:
-        _identity(lock)  # Reject links and nonregular entries before opening.
-        fd = os.open(lock, os.O_RDWR | _NOFOLLOW)
+        try:
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError:
+            _identity(lock)  # Reject links and nonregular entries before opening.
+            fd = os.open(lock, os.O_RDWR | _NOFOLLOW)
+    except OSError as exc:
+        if not reading or exc.errno not in {errno.EACCES, errno.EPERM, errno.EROFS}:
+            raise
+
+        def snapshot():
+            if any(_identity(_private(model, name)) for name in ("pending", "complete")):
+                raise ValueError(f"Cannot recover template {model}; check directory permissions.")
+            return tuple(_identity(path) for path in _members(model))
+
+        before = snapshot()
+        yield
+        if snapshot() != before:
+            raise ValueError(f"Template changed while reading {model}; reload it.") from None
+        return
     try:
         item = os.fstat(fd)
         _require(item.st_nlink == 1 and item.st_size == 0, lock)

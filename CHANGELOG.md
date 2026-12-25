@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Inspecting, exporting or analyzing a named model no longer selects it.
   Deleting the current model leaves no selection. Pass the ID on edits.
 - New declarations reject ambiguous names. Imported conflicts must be
-  resolved before export or simulation. See the README for repair guidance.
+  resolved before strict export or simulation. See the README for repair guidance.
 
 ### Changed
 

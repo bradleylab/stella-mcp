@@ -1,8 +1,7 @@
 """Simulation bridge backed by PySD (optional dependency).
 
 PySD is the established open-source XMILE runner; it is deliberately an
-optional extra (``stella-mcp[sim]``) so the core package keeps its single
-``mcp`` dependency. Internal exports omit diagram generation and use a
+optional extra (``stella-mcp[sim]``). Internal exports omit diagram generation and use a
 copy to isolate export warnings and namespace state from the user's model.
 """
 
@@ -19,6 +18,7 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
+from .equation_parser import extract_variable_references, identifier_key, replace_identifier
 from .jobs import checkpoint
 from .model_types import _finite_number
 from .publication import staged_output
@@ -256,6 +256,7 @@ def check_simulation_model(model: StellaModel) -> None:
 
 def check_time_grid(model: StellaModel) -> None:
     """Reject oversized grids before expanding sweeps or reserving any output."""
+    model.require_valid_settings()
     specs = model.sim_specs
     grid = (specs.start, specs.stop, specs.dt)
     if not all(map(_finite_number, grid)):
@@ -323,6 +324,20 @@ def _compile_runner(model: StellaModel, messages: dict[str, None] | None = None)
     import numpy as np
 
     sim_model = copy.deepcopy(model)
+    # PySD matches its parameter keys and result columns to declaration names.
+    # Keep the historical display names in the backend copy only.
+    registries = (sim_model.stocks, sim_model.flows, sim_model.auxs)
+    keys = {identifier_key(k): k for registry in registries for k in registry}
+    for variables in registries:
+        for key, variable in variables.items():
+            variable.name = sim_model._display_name(key)
+            attr = "initial_value" if variables is sim_model.stocks else "equation"
+            text = getattr(variable, attr)
+            for token in extract_variable_references(text):
+                actual = keys.get(identifier_key(token))
+                if actual and token.replace(" ", "_") != actual:
+                    text = replace_identifier(text, token, actual)
+            setattr(variable, attr, text)
     # PySD does not implement the full behavior cascade. Flatten only its input.
     if sim_model.stock_non_negative_default is not None:
         for stock in sim_model.stocks.values():

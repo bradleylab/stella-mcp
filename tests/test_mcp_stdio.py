@@ -69,7 +69,12 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                 rejected = await client.call_tool("list_models", {"workspace_id": bad})
                 assert rejected.structured_content["error"]["code"] == "workspace_not_found"
             expired = await client.call_tool("create_workspace", {"ttl_seconds": 1e-9})
-            stale = await client.call_tool("list_models", expired.structured_content)
+            # The next request may still land in the same monotonic clock tick on Windows.
+            with anyio.fail_after(3):
+                while True:
+                    stale = await client.call_tool("list_models", expired.structured_content)
+                    if stale.is_error:
+                        break
             assert stale.structured_content["error"]["code"] == "workspace_expired"
 
             tools = await client.list_tools()
@@ -336,3 +341,62 @@ def test_modern_stdio_lifecycle_and_model_workflow(tmp_path: Path) -> None:
 
 def test_legacy_stdio_lifecycle_and_model_workflow(tmp_path: Path) -> None:
     asyncio.run(_exercise_stdio_server(tmp_path / "legacy_growth.stmx", mode="legacy"))
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
+def test_peer_cancellation_before_publication(tmp_path, mode):
+    # Notify the real client only once the worker has staged its output.
+    child = """
+import asyncio
+import time
+from stella_mcp import server, jobs
+
+run = server._run_tool
+validate = server._validate_success_result
+
+async def instrument(name, handler, args, workspace_id, progress=None):
+    if name == "save_model":
+        loop = asyncio.get_running_loop()
+        def staged(name, result):
+            validate(name, result)
+            asyncio.run_coroutine_threadsafe(progress(0.5, 1, "staged"), loop).result(5)
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                jobs.checkpoint()
+                time.sleep(0.005)
+            raise RuntimeError("did not receive cancellation")
+        server._validate_success_result = staged
+    try:
+        return await run(name, handler, args, workspace_id, progress)
+    finally:
+        server._validate_success_result = validate
+
+server._run_tool = instrument
+server.main()
+"""
+
+    async def exercise():
+        params = StdioServerParameters(command=sys.executable, args=["-c", child], cwd=ROOT)
+        async with Client(stdio_client(params), mode=mode) as client:
+            wid = {} if mode == "legacy" else (await client.call_tool("create_workspace", {})).structured_content
+            assert not (await client.call_tool("build_model", GROWTH_MODEL | wid)).is_error
+            staged = asyncio.Event()
+
+            async def progress(current, total, message):
+                if message == "staged":
+                    staged.set()
+
+            path = tmp_path / "peer.stmx"
+            request = asyncio.create_task(client.call_tool(
+                "save_model", {"filepath": str(path), **wid}, progress_callback=progress,
+            ))
+            await asyncio.wait_for(staged.wait(), timeout=8)
+            assert not path.exists() and list(tmp_path.glob(".stella-*"))
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            follow_up = await asyncio.wait_for(client.call_tool("list_models", wid), timeout=5)
+            assert not follow_up.is_error
+            assert not list(tmp_path.iterdir())
+
+    asyncio.run(exercise())

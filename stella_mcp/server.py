@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Callable
 from typing import Any
 
@@ -380,7 +381,14 @@ async def _run_tool(
         if pending.commit:
             async with store.jobs.publication_lock:
                 store.require(workspace_id)
-                await jobs.commit(pending.commit)
+                try:
+                    await jobs.commit(pending.commit)
+                except Exception:
+                    logging.getLogger(__name__).warning("%s publication failed", name)
+                    raise
+                logging.getLogger(__name__).info(
+                    "%s published: %s", name, [item["action"] for item in pending.describe()]
+                )
         if draft:
             state.accept(draft)
         return result

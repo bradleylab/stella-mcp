@@ -58,6 +58,10 @@ class ModelValidator:
 
         for message in self.model.identifier_collisions():
             self.errors.append(ValidationError("error", "ambiguous_identifier", message))
+        try:
+            self.model.require_valid_settings()
+        except ValueError as exc:
+            self.errors.append(ValidationError("error", "invalid_sim_specs", str(exc)))
         self._check_reserved_identifiers()
         self._check_undefined_variables()
         self._check_mass_balance()

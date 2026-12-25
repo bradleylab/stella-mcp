@@ -45,10 +45,10 @@ class Output:
         if self.existed and not overwrite:
             raise ValueError(f"Output already exists: {self.path}; choose a new path")
         self.check()
-        fd, name = tempfile.mkstemp(dir=directory, prefix=".stella-")
-        os.close(fd)
-        self.stage = Path(name)
-        self.stage_id = _identity(self.stage)
+        if not os.access(directory, os.W_OK):
+            raise ValueError(f"Output directory is not writable: {self.path}")
+        self.stage: Path
+        self.stage_id: tuple[int, int] | None = None
 
     def check(self) -> None:
         parent = self.requested.parent.resolve(strict=True)
@@ -68,11 +68,13 @@ class Output:
 
     @contextmanager
     def open_text(self) -> Iterator[TextIO]:
-        flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-        fd = os.open(self.stage, flags)
+        self.check()
+        fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".stella-")
+        self.stage = Path(name)
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
             item = os.fstat(fd)
-            if (item.st_dev, item.st_ino) != self.stage_id or item.st_nlink != 1:
+            self.stage_id = item.st_dev, item.st_ino
+            if _identity(self.stage) != self.stage_id or item.st_nlink != 1:
                 raise ValueError(f"Staging file changed for {self.path}")
             yield stream
             stream.flush()
@@ -83,12 +85,28 @@ class Output:
         if self.stage_id is None or _identity(self.stage) != self.stage_id:
             raise ValueError(f"Staging file changed for {self.path}")
         if self.existed:
+            if os.name == "posix":
+                previous = self.path.lstat()
+                fd = os.open(self.stage, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+                try:
+                    staged = os.fstat(fd)
+                    if (staged.st_dev, staged.st_ino) != self.stage_id or staged.st_nlink != 1:
+                        raise ValueError(f"Staging file changed for {self.path}")
+                    if (staged.st_uid, staged.st_gid) == (previous.st_uid, previous.st_gid):
+                        os.fchmod(fd, previous.st_mode & 0o777)
+                finally:
+                    os.close(fd)
             os.replace(self.stage, self.path)
         else:
             try:
                 os.link(self.stage, self.path)
             except FileExistsError as exc:
                 raise ValueError(f"Output already exists: {self.path}; choose a new path") from exc
+            except OSError as exc:
+                raise OSError(
+                    f"Cannot publish {self.path}: {exc}. Choose a writable location "
+                    "that supports hard links."
+                ) from exc
 
     def cleanup(self) -> None:
         if self.stage_id is not None and _identity(self.stage) == self.stage_id:

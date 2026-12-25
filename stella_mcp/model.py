@@ -49,6 +49,7 @@ class StellaModel:
         self.source_product_xml: str | None = None
         self.xml_section_attrs: dict[str, dict[str, str]] = {}
         self.incomplete_declarations: list[str] = []
+        self.invalid_settings: set[str] = set()
         self.declaration_sites: dict[str, str] = {}
         self.sim_specs = SimSpecs()
         self.stocks: dict[str, Stock] = {}
@@ -469,28 +470,41 @@ class StellaModel:
                 seen[key] = f"{name!r} at {site}"
                 self.declaration_sites[name] = site
 
+    def require_valid_settings(self) -> None:
+        if self.invalid_settings:
+            fields = ", ".join(sorted(self.invalid_settings))
+            raise ValueError(f"Invalid imported sim_specs: use set_sim_specs to repair {fields}.")
+
     def require_complete_import(self) -> None:
+        self.require_valid_settings()
         if self.incomplete_declarations:
             raise ValueError("; ".join(self.incomplete_declarations))
+        seen = set()
+        for spelling, _, _ in self._declarations():
+            key = self._normalize_name(spelling)
+            if key in seen:
+                raise ValueError(f"Duplicate declarations {spelling!r}; repair the lookup or reimport.")
+            seen.add(key)
 
     def _declarations(self):
         for variables in (self.stocks, self.flows, self.auxs):
             for variable in variables.values():
-                yield variable.name, variable
+                site = self.declaration_sites.get(variable.name, variable.name)
+                yield variable.name, variable, site
                 gf = getattr(variable, "graphical_function", None)
                 if gf and gf.name and identifier_key(gf.name) != identifier_key(variable.name):
-                    yield gf.name, gf
+                    yield gf.name, gf, site + ".gf"
 
     def identifier_collisions(self) -> list[str]:
         """Report ambiguous XMILE names without merging editable variables."""
-        groups: dict[str, list[str]] = {}
-        for name, _ in self._declarations():
-            groups.setdefault(identifier_key(name), []).append(name)
+        groups: dict[str, list[tuple[str, str]]] = {}
+        for name, _, site in self._declarations():
+            groups.setdefault(identifier_key(name), []).append((name, site))
         messages = self.incomplete_declarations.copy()
         for names in groups.values():
             if len(names) > 1:
-                labels = ", ".join(repr(name) for name in sorted(names))
-                sites = ", ".join(self.declaration_sites.get(n, "lookup") for n in sorted(names))
+                labels = ", ".join(repr(name) for name, _ in sorted(names))
+                sites = ", ".join(site for _, site in sorted(names))
                 messages.append(
                     f"Ambiguous variable names {labels} ({sites}): XMILE identifiers are "
                     "case-insensitive. Rename the variables to distinct names and verify "
@@ -517,14 +531,18 @@ class StellaModel:
         if not name.strip():
             raise ValueError("Variable name cannot be empty")
         key = identifier_key(name)
-        for other, owner in self._declarations():
+        for other, owner, _ in self._declarations():
             if owner is not replacing and identifier_key(other) == key:
                 raise ValueError(f"Variable '{name}' already exists as '{other}'")
 
     def _validate_lookup(self, owner: str, gf: GraphicalFunction | None, previous=None):
-        if gf and gf.name and identifier_key(gf.name) != identifier_key(owner):
-            if previous and gf.name == previous.name:
+        if not gf:
+            return
+        if previous and previous.name and identifier_key(previous.name) != identifier_key(owner):
+            if gf.name == previous.name:
                 return  # Editing points on an imported conflict is not a new declaration.
+            self._needs_exact_repair(self._normalize_name(previous.name), table=True)
+        if gf.name and identifier_key(gf.name) != identifier_key(owner):
             self._validate_new_variable_name(gf.name, replacing=previous)
 
     @staticmethod
@@ -572,6 +590,36 @@ class StellaModel:
                 [new_norm if member == old_norm else member for member in module.members]
             )
 
+    def _needs_exact_repair(self, old_norm: str, *, table: bool = False) -> bool:
+        """Refuse edits that would silently bind an ambiguous reference."""
+        key = identifier_key(old_norm)
+        matching = [self._normalize_name(n) for n, _, _ in self._declarations()
+                    if identifier_key(n) == key]
+        if not table and matching.count(old_norm) > 1:
+            raise ValueError("Indistinguishable declarations; correct the source and reimport.")
+        exact = set(matching)
+        if len(matching) > 1:
+            references = []
+            for var in (*self.stocks.values(), *self.flows.values(), *self.auxs.values()):
+                text = var.initial_value if isinstance(var, Stock) else var.equation
+                references.extend(extract_variable_references(text, is_declared=lambda _: True))
+            for connector in self.connectors:
+                references.extend((connector.from_var, connector.to_var))
+            for module in self.modules.values():
+                references.extend(module.members)
+            for stock in self.stocks.values():
+                references.extend((*stock.inflows, *stock.outflows))
+            for token in references:
+                if identifier_key(token) == key and (
+                    self._normalize_name(token) not in exact or
+                    (table and self._normalize_name(token) == old_norm)
+                ):
+                    raise ValueError(
+                        f"Ambiguous reference {token!r}; correct it to an exact spelling "
+                        "before changing declarations."
+                    )
+        return len(exact) > 1
+
     def rename_variable(self, old_name: str, new_name: str) -> tuple[str, str]:
         """Rename a stock/flow/aux and update all dependent references."""
         old_norm = self._normalize_name(old_name)
@@ -586,35 +634,16 @@ class StellaModel:
         group = {"stock": self.stocks, "flow": self.flows, "aux": self.auxs}[kind]
         variable = group[old_norm]
         self._validate_new_variable_name(new_name, replacing=variable)
-        key = identifier_key(old_name)
-        exact = {self._normalize_name(n) for n, _ in self._declarations()
-                 if identifier_key(n) == key}
-        if len(exact) > 1:
-            references = []
-            for var in (*self.stocks.values(), *self.flows.values(), *self.auxs.values()):
-                text = var.initial_value if isinstance(var, Stock) else var.equation
-                references.extend(extract_variable_references(text, is_declared=lambda _: True))
-            for connector in self.connectors:
-                references.extend((connector.from_var, connector.to_var))
-            for module in self.modules.values():
-                references.extend(module.members)
-            for stock in self.stocks.values():
-                references.extend((*stock.inflows, *stock.outflows))
-            for token in references:
-                if identifier_key(token) == key and self._normalize_name(token) not in exact:
-                    raise ValueError(
-                        f"Ambiguous reference {token!r}; correct it to an exact spelling "
-                        "before renaming."
-                    )
+        exact_only = self._needs_exact_repair(old_norm)
         gf = getattr(variable, "graphical_function", None)
-        if gf and gf.name and identifier_key(gf.name) == key:
+        if gf and gf.name and identifier_key(gf.name) == identifier_key(old_name):
             gf.name = new_name
 
         del group[old_norm]
         variable.name = new_name
         group[new_norm] = variable
 
-        self._replace_variable_everywhere(old_norm, new_norm, len(exact) > 1)
+        self._replace_variable_everywhere(old_norm, new_norm, exact_only)
         return kind, new_norm
 
     def _equation_reference_sites(self, norm_name: str) -> list[str]:
@@ -648,6 +677,7 @@ class StellaModel:
         if kind is None:
             raise ValueError(f"Variable '{name}' does not exist")
 
+        self._needs_exact_repair(norm_name)
         refs = self._equation_reference_sites(norm_name)
         if refs:
             ref_str = ", ".join(refs[:3])
@@ -721,6 +751,8 @@ class StellaModel:
         new_start = self.sim_specs.start if start is None else float(start)
         new_stop = self.sim_specs.stop if stop is None else float(stop)
         new_dt = self.sim_specs.dt if dt is None else float(dt)
+        if not all(map(math.isfinite, (new_start, new_stop, new_dt))):
+            raise ValueError("Simulation start, stop and dt must be finite")
         if new_dt <= 0:
             raise ValueError("dt must be > 0")
         if new_stop <= new_start:
@@ -728,6 +760,9 @@ class StellaModel:
         self.sim_specs.start = new_start
         self.sim_specs.stop = new_stop
         self.sim_specs.dt = new_dt
+        for field, value in (("start", start), ("stop", stop), ("dt", dt)):
+            if value is not None:
+                self.invalid_settings.discard(field)
         if method is not None:
             self.sim_specs.method = str(method)
         if time_units is not None:

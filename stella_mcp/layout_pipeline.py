@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from stella_mcp.jobs import checkpoint
 from stella_mcp.layout import (
     _SEPARATION_GAP,
     SegmentIntersection,
@@ -657,6 +658,7 @@ def _route_one_flow(
     channel_routes: dict[str, tuple[Point, ...]],
     existing_routes: tuple[tuple[Point, ...], ...],
 ) -> tuple[tuple[Point, ...], bool]:
+    checkpoint()
     flow = model.flows[name]
     if flow.from_stock == flow.to_stock and flow.from_stock is not None:
         return normalize_route(flow.points), False
@@ -738,6 +740,7 @@ def _route_connector(
     existing_routes,
     extra_obstacles: tuple[LayoutBox, ...] = (),
 ) -> tuple[tuple[Point, ...], bool]:
+    checkpoint()
     source = element_box(model, connector.from_var)
     target = element_box(model, connector.to_var)
     if source is None or target is None:

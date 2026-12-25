@@ -431,6 +431,7 @@ def test_read_model_reports_compatibility_warnings(monkeypatch, tmp_path):
         server_mod.call_tool("read_model", {"filepath": str(path), "model_id": "m1"})
     )
     assert "compatibility warnings: 1" in _tool_text(result)
+    assert "set_sim_specs to repair dt" in _tool_text(result)
 
 
 def test_read_model_strict_returns_invalid_input(monkeypatch, tmp_path):
