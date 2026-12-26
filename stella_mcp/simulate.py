@@ -1,8 +1,7 @@
 """Simulation bridge backed by PySD (optional dependency).
 
 PySD is the established open-source XMILE runner; it is deliberately an
-optional extra (``stella-mcp[sim]``) so the core package keeps its single
-``mcp`` dependency. Internal exports omit diagram generation and use a
+optional extra (``stella-mcp[sim]``). Internal exports omit diagram generation and use a
 copy to isolate export warnings and namespace state from the user's model.
 """
 
@@ -11,6 +10,7 @@ from __future__ import annotations
 import copy
 import math
 import tempfile
+import threading
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -18,11 +18,17 @@ from importlib.metadata import version as package_version
 from pathlib import Path
 from typing import Any
 
+from .equation_parser import extract_variable_references, identifier_key, replace_identifier
+from .jobs import checkpoint
+from .model_types import _finite_number
+from .publication import staged_output
 from .xmile import StellaModel
 from .xmile_export import model_to_xml
 from .xmile_features import ensure_supported_for_simulation
 
 DEFAULT_MAX_POINTS = 101
+MAX_TIME_INTERVALS = 1_000_000
+_WARNING_LOCK = threading.RLock()
 
 
 class SimulationDependencyError(RuntimeError):
@@ -82,7 +88,7 @@ def _downsample_indices(n: int, max_points: int) -> list[int]:
 def _resolve_key(model: StellaModel, name: str) -> str | None:
     """Map a user-supplied name (display or underscore form) to a normalized
     model variable key, or None if it matches no stock/flow/aux."""
-    key = model._normalize_name(name)
+    key = model.reference_key(name)
     for registry in (model.stocks, model.flows, model.auxs):
         if key in registry:
             return key
@@ -165,7 +171,7 @@ def method_warnings(model: StellaModel) -> list[str]:
     if method.upper() not in ("", "EULER"):
         return [
             f"Model integration method is '{method}' but PySD integrates with "
-            "Euler only; results will differ from Stella for stiff systems."
+            "Euler only; results may differ from Stella."
         ]
     return []
 
@@ -176,8 +182,40 @@ def stock_override_warnings(model: StellaModel, names: Iterable[str]) -> list[st
         f"PySD holds stock '{model._display_name(name)}' constant for the entire run; "
         "this override does not set just its initial value."
         for name in names
-        if model._normalize_name(name) in model.stocks
+        if model.reference_key(name) in model.stocks
     ]
+
+
+def draining_stock_warnings(
+    model: StellaModel, results: Any, overrides: Iterable[str] = ()
+) -> list[str]:
+    """Check the full frame for uncapped outflows, including unrequested columns."""
+    pinned = {model.reference_key(name) for name in overrides}
+    messages = []
+    for key, stock in model.stocks.items():
+        if not stock.non_negative or not stock.outflows or key in pinned:
+            continue
+        name = model._display_name(key)
+        if name not in results:
+            continue
+        empty = results[name].eq(0)
+        if not empty.any():
+            continue
+        incoming = [model._display_name(f) for f in stock.inflows]
+        outgoing = [model._display_name(f) for f in stock.outflows]
+        if any(f not in results for f in incoming + outgoing):
+            continue
+        # A positive outflow can be supplied in full by simultaneous inflows.
+        draining = empty & (sum(results[f] for f in outgoing) > sum(results[f] for f in incoming))
+        for flow in outgoing:
+            hits = draining & (results[flow] > 0)
+            if hits.any():
+                messages.append(
+                    f"Non-negative stock '{name}' is zero at t={hits.idxmax()} but PySD "
+                    f"reports positive outflow '{flow}' with net loss. The reported flow "
+                    "may be uncapped; check it in Stella before using it in a balance."
+                )
+    return messages
 
 
 def simulation_backend_metadata(model: StellaModel, results: Any = None) -> dict[str, Any]:
@@ -208,22 +246,98 @@ def simulation_backend_metadata(model: StellaModel, results: Any = None) -> dict
     }
 
 
+def check_simulation_model(model: StellaModel) -> None:
+    """Reject unsupported semantics before loading any optional dependencies."""
+    ensure_supported_for_simulation(model.xmile_feature_report)
+    if collisions := model.identifier_collisions():
+        raise ValueError(" ".join(collisions))
+    check_time_grid(model)
+
+
+def check_time_grid(model: StellaModel) -> None:
+    """Reject oversized grids before expanding sweeps or reserving any output."""
+    model.require_valid_settings()
+    specs = model.sim_specs
+    grid = (specs.start, specs.stop, specs.dt)
+    if not all(map(_finite_number, grid)):
+        raise ValueError("Simulation needs finite start, stop and dt")
+    start, stop, dt = map(float, grid)
+    if stop <= start or dt <= 0:
+        raise ValueError("Simulation needs stop > start and dt > 0")
+    # Compare before rounding or converting to int: a subnormal dt can give inf.
+    if (stop - start) / dt > MAX_TIME_INTERVALS:
+        raise ValueError(
+            f"Simulation exceeds {MAX_TIME_INTERVALS} time intervals; "
+            "increase dt or shorten the time window"
+        )
+    # PySD advances time by repeated addition. At half a float spacing or
+    # less the clock can stop advancing, even on a nominally short grid.
+    spacing = max(math.nextafter(start, stop) - start, stop - math.nextafter(stop, start))
+    if dt <= spacing / 2:
+        raise ValueError("dt is too small to reliably advance time at this start/stop scale")
+
+
 @contextmanager
-def _compile_runner(model: StellaModel):
+def _capture_pysd_warnings(messages: dict[str, None]):
+    """Deduplicate as warnings arrive; repeated time steps can emit millions."""
+    checkpoint()
+    # Python 3.10–3.13 change process-wide hooks in catch_warnings. Serialize
+    # PySD calls and leave warnings from unrelated worker threads with their owner.
+    with _WARNING_LOCK, warnings.catch_warnings():
+        # Translation and every run (including optimizer trials) may have
+        # waited here behind another workspace past the job's deadline.
+        checkpoint()
+        owner = threading.get_ident()
+        previous = warnings.showwarning
+
+        def capture(message, category, filename, lineno, file=None, line=None):
+            if threading.get_ident() != owner:
+                return previous(message, category, filename, lineno, file, line)
+            messages[f"PySD: {message}"] = None
+
+        warnings.simplefilter("always", UserWarning)
+        warnings.simplefilter("always", RuntimeWarning)
+        warnings.showwarning = capture
+        try:
+            yield
+        finally:
+            warnings.showwarning = previous
+    checkpoint()
+
+
+def _run_pysd(runner: Any, messages: dict[str, None], **kwargs: Any) -> Any:
+    with _capture_pysd_warnings(messages):
+        return runner.run(**kwargs)
+
+
+@contextmanager
+def _compile_runner(model: StellaModel, messages: dict[str, None] | None = None):
     """Compile ``model`` into a PySD runner once, yielding the runner.
 
     Keep the translated Python module alongside its view-free XMILE until
     the last run: PySD retains overrides, and independent cases need
     ``runner.run(reload=True, ...)`` to restore the original equations.
     """
-    ensure_supported_for_simulation(model.xmile_feature_report)
-    collisions = model.identifier_collisions()
-    if collisions:
-        raise ValueError(" ".join(collisions))
+    checkpoint()
+    check_simulation_model(model)
     pysd = _import_pysd()
     import numpy as np
 
     sim_model = copy.deepcopy(model)
+    # PySD matches its parameter keys and result columns to declaration names.
+    # Keep the historical display names in the backend copy only.
+    registries = (sim_model.stocks, sim_model.flows, sim_model.auxs)
+    keys = {identifier_key(k): k for registry in registries for k in registry}
+    for variables in registries:
+        for key, variable in variables.items():
+            variable.name = sim_model._display_name(key)
+            attr = "initial_value" if variables is sim_model.stocks else "equation"
+            text = getattr(variable, attr)
+            for token in extract_variable_references(text):
+                actual = keys.get(identifier_key(token))
+                if actual and token.replace(" ", "_") != actual:
+                    text = replace_identifier(text, token, actual)
+            setattr(variable, attr, text)
     # PySD does not implement the full behavior cascade. Flatten only its input.
     if sim_model.stock_non_negative_default is not None:
         for stock in sim_model.stocks.values():
@@ -246,13 +360,12 @@ def _compile_runner(model: StellaModel):
     with tempfile.TemporaryDirectory(prefix="stella-mcp-") as directory:
         tmp_path = Path(directory) / "model.stmx"
         tmp_path.write_text(model_to_xml(sim_model, include_views=False), encoding="utf-8")
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
+        with _capture_pysd_warnings(messages if messages is not None else {}):
             # PySD generates Python lookup literals via numpy.array2string.
             # Default display precision can collapse distinct knots a second time.
             with np.printoptions(floatmode="unique", suppress=False, formatter=None):
                 runner = pysd.read_xmile(str(tmp_path))
-            yield runner
+        yield runner
 
 
 def summarize_run(
@@ -303,6 +416,8 @@ def run_simulation(
     max_points: int = DEFAULT_MAX_POINTS,
     include: list[str] | None = None,
     save_results_csv: str | None = None,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Run the model through PySD and return downsampled, summarized series.
 
@@ -319,34 +434,44 @@ def run_simulation(
         Variables to report. Defaults to all stocks.
     save_results_csv : str, optional
         Write the full (non-downsampled) results table to this CSV path.
+    overwrite : bool
+        Allow replacing an existing CSV. Defaults to create only.
     """
     if max_points < 2:
         raise ValueError("max_points must be >= 2")
 
+    check_time_grid(model)
     resolved_overrides = resolve_overrides(model, overrides)
     report_keys = resolve_report_keys(model, include)
 
-    with _compile_runner(model) as runner:
-        results = runner.run(params=resolved_overrides or None)
+    messages: dict[str, None] = {}
+    with (
+        staged_output(save_results_csv, overwrite) as output,
+        _compile_runner(model, messages) as runner,
+    ):
+        results = _run_pysd(runner, messages, params=resolved_overrides or None)
 
-    if save_results_csv:
-        results.to_csv(save_results_csv, index_label="time")
+        series, series_warnings = summarize_run(results, report_keys, model, max_points)
+        backend = simulation_backend_metadata(model, results)
+        backend["warnings"].extend(stock_override_warnings(model, resolved_overrides))
+        backend["warnings"].extend(draining_stock_warnings(model, results, resolved_overrides))
+        backend["warnings"].extend(messages)
 
-    series, series_warnings = summarize_run(results, report_keys, model, max_points)
-    backend = simulation_backend_metadata(model, results)
-    backend["warnings"].extend(stock_override_warnings(model, resolved_overrides))
+        if output is not None:
+            with output.open_text() as handle:
+                results.to_csv(handle, index_label="time")
 
-    return {
-        "backend": backend,
-        "sim_specs": {
-            "start": model.sim_specs.start,
-            "stop": model.sim_specs.stop,
-            "dt": model.sim_specs.dt,
-            "method": model.sim_specs.method,
-            "time_units": model.sim_specs.time_units,
-        },
-        "overrides": resolved_overrides,
-        "warnings": backend["warnings"] + series_warnings,
-        "series": series,
-        "csv_path": save_results_csv,
-    }
+        return {
+            "backend": backend,
+            "sim_specs": {
+                "start": model.sim_specs.start,
+                "stop": model.sim_specs.stop,
+                "dt": model.sim_specs.dt,
+                "method": model.sim_specs.method,
+                "time_units": model.sim_specs.time_units,
+            },
+            "overrides": resolved_overrides,
+            "warnings": backend["warnings"] + series_warnings,
+            "series": series,
+            "csv_path": str(output.path) if output is not None else None,
+        }

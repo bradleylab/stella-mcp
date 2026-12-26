@@ -64,47 +64,67 @@
 					</aux>
 					<connector color="#FF007F" background="white" font_color="#FF007F" font_size="9pt" isee:thickness="1"/>
 				</style>
-				<stock x="170" y="280" width="45" height="35" name="Susceptible"/>
-				<stock x="380" y="280" width="45" height="35" name="Infected"/>
-				<stock x="590" y="280" width="45" height="35" name="Recovered"/>
-				<flow x="275" y="280" name="infection">
+				<stock x="147.5" y="262.5" width="45" height="35" label_side="top" name="Susceptible"/>
+				<stock x="357.5" y="262.5" width="45" height="35" label_side="top" name="Infected"/>
+				<stock x="567.5" y="262.5" width="45" height="35" label_side="top" name="Recovered"/>
+				<flow x="275" y="280" label_side="bottom" name="infection">
 					<pts>
-						<pt x="215" y="280"/>
-						<pt x="380" y="280"/>
+						<pt x="192.5" y="280"/>
+						<pt x="357.5" y="280"/>
 					</pts>
 				</flow>
-				<flow x="485" y="280" name="recovery">
+				<flow x="485" y="280" label_side="bottom" name="recovery">
 					<pts>
-						<pt x="425" y="280"/>
-						<pt x="590" y="280"/>
+						<pt x="402.5" y="280"/>
+						<pt x="567.5" y="280"/>
 					</pts>
 				</flow>
-				<aux x="275" y="140" name="transmission rate"/>
-				<aux x="485" y="140" name="recovery rate"/>
-				<aux x="380" y="430" name="population total"/>
+				<aux x="275" y="140" label_side="top" name="transmission rate"/>
+				<aux x="485" y="140" label_side="top" name="recovery rate"/>
+				<aux x="380" y="430" label_side="bottom" name="population total"/>
 				<connector uid="1" angle="-90">
 					<from>transmission_rate</from>
 					<to>infection</to>
 				</connector>
-				<connector uid="2" angle="0">
+				<connector uid="2" angle="37">
 					<from>Susceptible</from>
 					<to>infection</to>
+					<pts>
+						<pt x="192.5" y="269"/>
+						<pt x="227" y="243"/>
+						<pt x="267" y="273"/>
+					</pts>
 				</connector>
-				<connector uid="3" angle="-180">
+				<connector uid="3" angle="143">
 					<from>Infected</from>
 					<to>infection</to>
+					<pts>
+						<pt x="357.5" y="269"/>
+						<pt x="323" y="243"/>
+						<pt x="283" y="273"/>
+					</pts>
 				</connector>
-				<connector uid="4" angle="124.99202019855868">
+				<connector uid="4" angle="103">
 					<from>population_total</from>
 					<to>infection</to>
+					<pts>
+						<pt x="369" y="415"/>
+						<pt x="344" y="307"/>
+						<pt x="284" y="286"/>
+					</pts>
 				</connector>
 				<connector uid="5" angle="-90">
 					<from>recovery_rate</from>
 					<to>recovery</to>
 				</connector>
-				<connector uid="6" angle="0">
+				<connector uid="6" angle="37">
 					<from>Infected</from>
 					<to>recovery</to>
+					<pts>
+						<pt x="402.5" y="269"/>
+						<pt x="437" y="243"/>
+						<pt x="477" y="273"/>
+					</pts>
 				</connector>
 				<connector uid="7" angle="-35.53767779197438">
 					<from>Susceptible</from>

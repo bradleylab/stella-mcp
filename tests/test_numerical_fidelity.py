@@ -144,12 +144,15 @@ def test_unrepresentable_even_spacing_refuses_simulation():
 
 @pytest.mark.parametrize("order", [("K", "k"), ("k", "K")])
 def test_case_variants_require_repair_before_analysis(tmp_path, order):
-    model = StellaModel("Ambiguous")
-    model.set_sim_specs(start=0, stop=2, dt=1)
-    model.add_stock("Amount", "0")
-    for name in order:
-        model.add_aux(name, "1" if name == "K" else "2")
-    model.add_flow("Inflow", "K + k", to_stock="Amount")
+    path = tmp_path / "source.xmile"
+    auxs = "".join(f'<aux name="{n}"><eqn>{1 if n == "K" else 2}</eqn></aux>' for n in order)
+    path.write_text(f"""<xmile>
+        <sim_specs method="Euler"><start>0</start><stop>2</stop><dt>1</dt></sim_specs>
+        <model><variables>
+        <stock name="Amount"><eqn>0</eqn><inflow>Inflow</inflow></stock>
+        {auxs}<flow name="Inflow"><eqn>K + k</eqn></flow>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(path))
     [error] = [e for e in validate_model(model) if e.category == "ambiguous_identifier"]
     assert error.severity == "error" and "'K', 'k'" in error.message
     with pytest.raises(ValueError, match="'K', 'k'"):
@@ -160,7 +163,11 @@ def test_case_variants_require_repair_before_analysis(tmp_path, order):
     with pytest.raises(ValueError, match="'K', 'k'"):
         parse_stmx(str(path), compat_mode="strict")
     editable = parse_stmx(str(path))
-    assert error.message in editable.compatibility_warnings
+    assert any(
+        "'K', 'k' (aux[1], aux[2])" in message for message in editable.compatibility_warnings
+    )
+    sites = "(aux[1], aux[2])" if order[0] == "K" else "(aux[2], aux[1])"
+    assert sites in error.message
     assert {k: v.equation for k, v in editable.auxs.items()} == {"K": "1", "k": "2"}
     with pytest.raises(ValueError, match="'K', 'k'"):
         run_simulation(editable)
@@ -169,16 +176,20 @@ def test_case_variants_require_repair_before_analysis(tmp_path, order):
     assert not any(e.severity == "error" for e in validate_model(editable))
     editable.to_xml(compat_mode="strict")
     pytest.importorskip("pysd")
-    assert _series(run_simulation(editable)) == {"Amount": [0, 3, 6]}
+    assert _series(run_simulation(editable, include=["Amount", "Inflow"])) == {
+        "Amount": [0, 3, 6], "Inflow": [3, 3, 3],
+    }
 
 
-def test_all_analysis_tools_refuse_cross_kind_collision_before_backend(monkeypatch):
-    pytest.importorskip("pysd")
-    model = StellaModel("Collision")
-    model.add_stock("Amount", "0")
-    model.add_aux("Rate", "1")
-    model.add_flow("rate", "Rate", to_stock="Amount")
-    model.add_aux("factor", "1")
+def test_all_analysis_tools_refuse_cross_kind_collision_before_backend(monkeypatch, tmp_path):
+    path = tmp_path / "collision.xmile"
+    path.write_text("""<xmile><model><variables>
+        <stock name="Amount"><eqn>0</eqn><inflow>rate</inflow></stock>
+        <aux name="Rate"><eqn>1</eqn></aux>
+        <flow name="rate"><eqn>Rate</eqn></flow>
+        <aux name="factor"><eqn>1</eqn></aux>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(path))
     monkeypatch.setattr("stella_mcp.simulate._import_pysd", lambda: pytest.fail("unsafe compile"))
     for analyze, args in [
         (run_simulation, ()),
@@ -398,7 +409,7 @@ def test_constraint_advisory_follows_file_format(tmp_path, mode):
     for name in ("native.STMX", "default"):
         transfer("save_model", name, False)
         transfer("read_model", name if "." in name else name + ".stmx", False)
-        transfer("save_model", "safe.xmile", False)
+        transfer("save_model", f"{name}-safe.xmile", False)
 
 
 @pytest.mark.parametrize("global_default", [True, False])
@@ -652,3 +663,67 @@ def test_standalone_tables_cannot_bypass_numerical_checks(tmp_path):
         model.to_xml(compat_mode="strict")
     with pytest.raises(ValueError, match="standalone_lookups"):
         run_simulation(model)
+
+
+def test_same_spelling_for_another_owners_table_cannot_be_repaired_by_guessing(tmp_path):
+    file = tmp_path / "ambiguous.stmx"
+    file.write_text("""<xmile><model><variables>
+        <aux name="Rate"><eqn>1</eqn></aux>
+        <aux name="Curve"><eqn>TIME</eqn><gf name="Rate"><xpts>1,2</xpts>
+        <ypts>2,3</ypts></gf></aux><aux name="Output"><eqn>RATE</eqn></aux>
+        </variables></model></xmile>""")
+    model = parse_stmx(str(file))
+    message = " ".join(model.identifier_collisions())
+    assert "aux[1]" in message and "aux[2].gf" in message
+    with pytest.raises(ValueError, match="reimport"):
+        model.rename_variable("Rate", "Price")
+    with pytest.raises(ValueError, match="Ambiguous reference"):
+        model.delete_variable("Curve")
+    assert "Curve" in model.auxs
+    assert model.auxs["Output"].equation == "RATE"
+    with pytest.raises(ValueError, match="reimport"):
+        model.to_xml()
+
+
+@pytest.mark.parametrize("kind", ["aux", "flow", "stock"])
+def test_view_uses_unique_equivalent_spelling(tmp_path, kind):
+    file = tmp_path / "view.stmx"
+    file.write_text(f"""<xmile><model><variables>
+        <{kind} name="Flow Rate"><eqn>1</eqn></{kind}></variables>
+        <views><view><{kind} name="flow__rate" x="93" y="58"/></view></views>
+        </model></xmile>""")
+    model = parse_stmx(str(file), compat_mode="strict")
+    item = getattr(model, kind + "s")["Flow_Rate"]
+    assert (item.x, item.y, item.position_source) == (93, 58, "user")
+
+
+def test_permissive_time_repair_requires_explicit_values(tmp_path):
+    from stella_mcp.simulate import check_simulation_model
+
+    file = tmp_path / "bad-step.stmx"
+    file.write_text("""<xmile><sim_specs><start>bad</start><dt>NaN</dt></sim_specs>
+        <model><variables><stock name="S"><eqn>1</eqn></stock></variables></model></xmile>""")
+    model = parse_stmx(str(file))
+    assert any(e.category == "invalid_sim_specs" for e in validate_model(model))
+    model.set_sim_specs(start=0)
+    for operation in [lambda: check_simulation_model(model), lambda: model.to_xml(compat_mode="strict"),
+                      lambda: model.to_xml()]:
+        with pytest.raises(ValueError, match="dt"):
+            operation()
+    model.set_sim_specs(dt=1)
+    check_simulation_model(model)
+    assert not any(e.category == "invalid_sim_specs" for e in validate_model(model))
+    assert model.to_xml(compat_mode="strict")
+
+
+def test_backend_display_names_do_not_change_authored_spelling():
+    pytest.importorskip("pysd")
+    model = StellaModel("Names")
+    model.set_sim_specs(start=0, stop=2, dt=1)
+    model.add_stock("Stored_water", "1")
+    model.add_aux("growth_rate", "1")
+    model.add_flow("flow_in", "growth_rate", to_stock="Stored_water")
+    assert _series(run_simulation(model))["Stored water"] == [1, 2, 3]
+    assert _series(run_simulation(model, overrides={"growth_rate": 2}))["Stored water"] == [1, 3, 5]
+    assert 'name="Stored_water"' in model.to_xml()
+    assert 'name="growth_rate"' in model.to_xml()

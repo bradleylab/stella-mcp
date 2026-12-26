@@ -219,12 +219,15 @@ def test_duplicate_scenario_names_raise():
 
 
 def test_ambiguous_comparison_csv_does_not_overwrite_file(tmp_path):
+    cases = [{"name": "baseline", "overrides": {"rate": 0.2}}]
+    comparison = compare_scenarios(_growth_model(), scenarios=cases)
+    assert comparison["scenarios"][0]["name"] == "baseline"
     target = tmp_path / "cmp.csv"
     target.write_text("keep", encoding="utf-8")
     with pytest.raises(ValueError, match="duplicate CSV column.*baseline"):
         compare_scenarios(
             _growth_model(),
-            scenarios=[{"name": "baseline", "overrides": {"rate": 0.2}}],
+            scenarios=cases,
             save_comparison_csv=str(target),
         )
     assert target.read_text(encoding="utf-8") == "keep"
@@ -289,6 +292,7 @@ def test_compare_scenarios_tool(monkeypatch):
     assert sc["model_id"] == "g"
     assert sc["backend"]["name"] == "PySD"
     assert sc["scenarios"][0]["name"] == "high"
+    assert "model_id=g" in result.content[0].text
     assert sc["scenarios"][0]["delta_vs_baseline"]["Population"]["final_abs"] > 0
 
 
@@ -321,6 +325,21 @@ def test_sensitivity_linear_slope_and_elasticity():
     # baseline rate is 1 -> final 10; elasticity = slope * p0/m0 = 10 * 1/10 = 1.
     assert math.isclose(result["baseline"]["metric_value"], 10.0, rel_tol=1e-3)
     assert math.isclose(param["elasticity"], 1.0, rel_tol=1e-3)
+
+
+def test_nonlinear_elasticity_uses_sweep_endpoints_not_local_derivative():
+    model = _accumulator_model()
+    model.update_flow("inflow", equation="rate * rate")
+    result = sensitivity_analysis(
+        model,
+        parameters=[{"name": "rate", "values": [3, 1, 2]}],
+        output={"variable": "Accumulator"},
+    )
+    # Final stock is 10 * rate². The slope from rate 1 to 3 is (90-10)/2,
+    # not the local derivative 20 at the baseline rate 1.
+    [sweep] = result["parameters"]
+    assert sweep["range_sensitivity"] == pytest.approx(40)
+    assert sweep["elasticity"] == pytest.approx(4)
 
 
 def test_metric_reducers():
@@ -444,6 +463,9 @@ def test_sensitivity_tool(monkeypatch):
     assert sc["backend"]["actual_integration_method"] == "Euler"
     assert sc["total_runs"] == 5
     assert sc["parameters"][0]["range_sensitivity"] > 0
+    text = result.content[0].text
+    assert "model_id=acc" in text
+    assert "endpoint slope" in text and "normalized at" in text and "baseline" in text
 
 
 # === review hardening: input validation ======================================

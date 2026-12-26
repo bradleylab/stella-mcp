@@ -7,6 +7,7 @@ which runs without the sim extra.
 
 import asyncio
 import tempfile
+import warnings
 from pathlib import Path
 
 import pytest
@@ -105,6 +106,9 @@ def test_simulate_rk4_model_warns_euler_only(monkeypatch):
 
     assert not result.is_error
     assert any("Euler" in w for w in result.structured_content["warnings"])
+    assert result.structured_content["backend"]["actual_integration_method"] == "Euler"
+    assert result.structured_content["sim_specs"]["method"] == "RK4"
+    assert "RK4" in result.content[0].text and "Euler" in result.content[0].text
     assert result.structured_content["backend"]["model_integration_method"] == "RK4"
     assert result.structured_content["backend"]["warnings"] == result.structured_content[
         "warnings"
@@ -113,7 +117,7 @@ def test_simulate_rk4_model_warns_euler_only(monkeypatch):
 
 def test_text_summaries_disclose_constant_stocks_and_actual_endpoint(monkeypatch):
     _build_growth_model(monkeypatch, 4040)
-    assert not _call("set_sim_specs", {"stop": 1, "dt": 0.3}).is_error
+    assert not _call("set_sim_specs", {"stop": 1, "dt": 0.3, "method": "RK4"}).is_error
     for name, args in [
         ("simulate", {"overrides": {"Population": 5}}),
         ("compare_scenarios", {"scenarios": [{"name": "fixed", "overrides": {"Population": 5}}]}),
@@ -124,6 +128,8 @@ def test_text_summaries_disclose_constant_stocks_and_actual_endpoint(monkeypatch
     ]:
         response = _call(name, args)
         assert not response.is_error
+        assert "model_id=g" in response.content[0].text
+        assert "RK4" in response.content[0].text and "Euler" in response.content[0].text
         assert "constant" in response.content[0].text
         assert "1.2" in response.content[0].text
 
@@ -208,7 +214,7 @@ def test_duplicate_override_aliases_are_rejected():
     model = StellaModel("Alias")
     model.add_stock("Stored volume", "0")
     with pytest.raises(ValueError, match="duplicate override"):
-        run_simulation(model, overrides={"Stored volume": 1, "Stored_volume": 2})
+        run_simulation(model, overrides={"Stored volume": 1, "STORED__volume": 2})
 
 
 def test_stock_override_and_off_grid_endpoint_are_disclosed():
@@ -269,12 +275,14 @@ def test_compile_runner_cleans_generated_files(monkeypatch, tmp_path, failure):
                 raise RuntimeError("run")
 
     monkeypatch.setattr(pysd, "read_xmile", translate)
+    before = warnings.showwarning, list(warnings.filters)
     if failure:
         with pytest.raises(RuntimeError, match=failure):
             exercise()
     else:
         exercise()
     assert list(tmp_path.iterdir()) == []
+    assert (warnings.showwarning, warnings.filters) == before
 
 
 def test_series_summary_excludes_non_finite_values():
@@ -292,3 +300,14 @@ def test_series_summary_excludes_non_finite_values():
     summary, flagged = _series_summary([3.0, 4.0])
     assert flagged is False
     assert summary == {"initial": 3.0, "final": 4.0, "min": 3.0, "max": 4.0}
+
+
+@pytest.mark.parametrize("name,equation", [("Flow Rate", "FLOW__RATE"), ("Straße", "STRASSE")])
+def test_simulation_aliases_match_the_declared_spelling(name, equation):
+    model = StellaModel()
+    model.set_sim_specs(start=0, stop=1, dt=1)
+    model.add_stock("Amount", 0)
+    model.add_aux(name, 4)
+    model.add_flow("Growth", equation, to_stock="Amount")
+    assert run_simulation(model)["series"][0]["summary"]["final"] == 4
+    assert model.flows["Growth"].equation == equation

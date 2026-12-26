@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Synthetic compatibility fixture, XMILE 1.0 section 4.2; not a Stella run. -->
+<xmile version="1.0" xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0">
+  <header><name>Conveyor</name></header>
+  <sim_specs method="Euler" time_units="Days"><start>0</start><stop>8</stop><dt>1</dt></sim_specs>
+  <model>
+    <variables>
+      <stock name="Transit">
+        <eqn>0</eqn><inflow>Arrivals</inflow><outflow>Departures</outflow>
+        <conveyor><len>4</len></conveyor>
+      </stock>
+      <flow name="Arrivals"><eqn>1</eqn></flow>
+      <flow name="Departures"/>
+    </variables>
+  </model>
+</xmile>

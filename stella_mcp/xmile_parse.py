@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import math
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
+    identifier_key,
 )
 from .model import StellaModel
 from .model_types import (
@@ -47,25 +49,37 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
     tree = ET.parse(filepath)
     root = tree.getroot()
+    model_elems = findall_children(root, "model", all_namespaces=True)
+    if xmile_name(root.tag) != "xmile" or not model_elems:
+        raise ValueError("Expected an XMILE document with an xmile root and a model")
     feature_report = detect_xmile_features(root)
     if mode == "strict" and feature_report.preserved_only:
         raise UnsupportedModelFeatureError(feature_report.preserved_only)
     compat_warnings.extend(finding.message for finding in feature_report.preserved_only)
+    compat_warnings.extend(feature_report.preservation_warnings)
 
     isee = f"{{{ISEE_NS}}}"
 
     def collect_extra_attrs(elem: ET.Element, known_attr_names: set[str]) -> dict[str, str]:
-        extras: dict[str, str] = {}
-        for key, value in elem.attrib.items():
-            if xmile_name(key) in known_attr_names:
-                continue
-            extras[key] = value
-        return extras
+        return {key: value for key, value in elem.items() if key not in known_attr_names}
 
     def collect_extra_children(elem: ET.Element, known_child_names: set[str]) -> list[str]:
         extras: list[str] = []
         for child in list(elem):
-            if xmile_name(child.tag) in known_child_names:
+            if child.tag == "{urn:stella-mcp}writer" and xmile_name(elem.tag) == "header":
+                continue
+            name = xmile_name(child.tag)
+            if name in known_child_names:
+                if name in {
+                    "variables",
+                    "sim_specs",
+                    "header",
+                    "eqn",
+                    "units",
+                    "views",
+                } and child is not find_child(elem, name):
+                    extras.append(ET.tostring(child, encoding="unicode"))
+                    compat_warnings.append(f"Additional {name} metadata preserved as opaque XML")
                 continue
             extras.append(ET.tostring(child, encoding="unicode"))
         return extras
@@ -97,7 +111,10 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         if value is None:
             return None
         try:
-            return float(value)
+            number = float(value)
+            if not math.isfinite(number):
+                raise ValueError
+            return number
         except ValueError:
             compat_issue(f"Invalid numeric value '{value}' for {context}")
             return None
@@ -149,7 +166,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             try:
                 return float(node.attrib["min"]), float(node.attrib["max"])
             except (KeyError, ValueError) as exc:
-                raise ValueError(f"{context}.{xmile_name(node.tag)} requires numeric min and max") from exc
+                raise ValueError(
+                    f"{context}.{xmile_name(node.tag)} requires numeric min and max"
+                ) from exc
 
         ypts = parse_point_list(
             ypts_elem.text if ypts_elem is not None else None,
@@ -191,7 +210,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         if raw_name is None or not raw_name.strip():
             compat_issue(f"{context} is missing required name attribute and was skipped")
             return None
-        norm_name = raw_name.replace(" ", "_")
+        norm_name = model._normalize_name(raw_name)
         return raw_name, norm_name
 
     # Get model name
@@ -200,13 +219,27 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     model_name = name_elem.text if name_elem is not None and name_elem.text else "Untitled"
     model = StellaModel(name=model_name)
     model.xmile_feature_report = feature_report
+    model.xml_section_attrs["xmile"] = dict(root.attrib)
     if header is not None:
+        model.xml_section_attrs["header"] = dict(header.attrib)
+        uuid_elem = find_child(header, "uuid")
+        for tag, node in (("name", name_elem), ("uuid", uuid_elem)):
+            if node is not None and node.attrib:
+                model.xml_section_attrs[tag] = dict(node.attrib)
+        if uuid_elem is not None and uuid_elem.text:
+            model.uuid = model.source_uuid = uuid_elem.text
+        writer = header.find("{urn:stella-mcp}writer")
+        if writer is not None and writer.get("source_uuid"):
+            model.source_uuid = writer.get("source_uuid")
+        vendor = find_child(header, "vendor")
+        product = find_child(header, "product")
+        if vendor is not None:
+            model.source_vendor_xml = ET.tostring(vendor, encoding="unicode")
+        if product is not None:
+            model.source_product_xml = ET.tostring(product, encoding="unicode")
         smile_elem = find_child(header, "smile")
         if smile_elem is not None:
-            model.header_smile_extra_attrs = collect_extra_attrs(
-                smile_elem,
-                known_attr_names={"version", "namespace"},
-            )
+            model.header_smile_extra_attrs = dict(smile_elem.attrib)
         model.header_extra_children_xml = collect_extra_children(
             header,
             known_child_names={"smile", "name", "uuid", "vendor", "product"},
@@ -217,44 +250,39 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     if sim_specs is not None:
         model.sim_specs.extra_attrs = collect_extra_attrs(
             sim_specs,
-            known_attr_names={
-                "sim_duration",
-                "simulation_delay",
-                "restore_on_start",
-                "method",
-                "time_units",
-                "instantaneous_flows",
-            },
+            known_attr_names={"method", "time_units"},
         )
         model.sim_specs.extra_children_xml = collect_extra_children(
             sim_specs,
             known_child_names={"start", "stop", "dt"},
         )
-        start = find_child(sim_specs, "start")
-        if start is not None and start.text:
-            parsed_start = parse_optional_float(start.text, "sim_specs.start")
-            if parsed_start is not None:
-                model.sim_specs.start = parsed_start
-
-        stop = find_child(sim_specs, "stop")
-        if stop is not None and stop.text:
-            parsed_stop = parse_optional_float(stop.text, "sim_specs.stop")
-            if parsed_stop is not None:
-                model.sim_specs.stop = parsed_stop
-
-        dt = find_child(sim_specs, "dt")
-        if dt is not None and dt.text:
-            parsed_dt = parse_optional_float(dt.text, "sim_specs.dt")
-            if parsed_dt is not None:
-                if dt.get("reciprocal") == "true":
-                    if parsed_dt <= 0:
-                        compat_issue(f"sim_specs.dt reciprocal value must be > 0, got {parsed_dt}")
-                    else:
-                        model.sim_specs.dt = 1.0 / parsed_dt
-                elif parsed_dt <= 0:
-                    compat_issue(f"sim_specs.dt must be > 0, got {parsed_dt}")
-                else:
-                    model.sim_specs.dt = parsed_dt
+        for field in ("start", "stop", "dt"):
+            node = single_child(sim_specs, field, "sim_specs")
+            if node is None:
+                continue
+            attrs = collect_extra_attrs(node, {"reciprocal"} if field == "dt" else set())
+            if attrs:
+                model.xml_section_attrs[field] = attrs
+            model.invalid_settings.add(field)
+            value = parse_optional_float(node.text or "", f"sim_specs.{field}")
+            if value is None:
+                continue
+            if field == "dt":
+                reciprocal = node.get("reciprocal", "false").strip().lower()
+                if reciprocal not in {"true", "false", "1", "0"}:
+                    compat_issue(f"Invalid sim_specs.dt reciprocal attribute: {reciprocal!r}")
+                    continue
+                if value <= 0:
+                    suffix = " reciprocal value" if reciprocal in {"true", "1"} else ""
+                    compat_issue(f"sim_specs.dt{suffix} must be > 0, got {value}")
+                    continue
+                if reciprocal in {"true", "1"}:
+                    value = 1.0 / value
+                    if not math.isfinite(value):
+                        compat_issue("sim_specs.dt reciprocal produces a non-finite time step")
+                        continue
+            setattr(model.sim_specs, field, value)
+            model.invalid_settings.remove(field)
 
         method = sim_specs.get("method")
         if method:
@@ -269,8 +297,8 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         model.prefs_xml = ET.tostring(prefs_elem, encoding="unicode")
 
     # Find variables section
-    model_elems = findall_children(root, "model", all_namespaces=True)
-    model_elem = model_elems[0] if model_elems else None
+    model_elem = model_elems[0]
+    model.xml_section_attrs["model"] = dict(model_elem.attrib)
     model.root_extra_children_xml = collect_extra_children(
         root,
         known_child_names={"header", "sim_specs", "prefs", "model"},
@@ -278,8 +306,16 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
     model.additional_model_xml = [
         ET.tostring(extra_model, encoding="unicode") for extra_model in model_elems[1:]
     ]
-    variables = find_child(model_elem, "variables") if model_elem is not None else None
+    variables = find_child(model_elem, "variables")
     if variables is not None:
+        model.xml_section_attrs["variables"] = dict(variables.attrib)
+        model.check_import_declarations(
+            [
+                (kind, child.get("name", ""))
+                for child in variables
+                if (kind := xmile_name(child.tag)) in {"stock", "flow", "aux"}
+            ]
+        )
         model.variables_extra_children_xml = collect_extra_children(
             variables,
             known_child_names={"stock", "flow", "aux", "group"},
@@ -321,7 +357,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         stock_default = bool(model.stock_non_negative_default)
         flow_default = bool(model.flow_non_negative_default)
         # Parse stocks
-        for stock_elem in findall_children(variables, "stock"):
+        for stock_elem in findall_children(variables, "stock", all_namespaces=True):
             parsed_name = parse_required_name(stock_elem, "stock")
             if parsed_name is None:
                 continue
@@ -341,16 +377,14 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
             inflows = [inf.text for inf in findall_children(stock_elem, "inflow") if inf.text]
             outflows = [outf.text for outf in findall_children(stock_elem, "outflow") if outf.text]
-            norm_inflows = [model._normalize_name(value) for value in inflows]
-            norm_outflows = [model._normalize_name(value) for value in outflows]
             non_negative = read_non_negative(stock_elem, f"stock '{name}'")
 
             model.stocks[norm_name] = Stock(
                 name=name,
                 initial_value=initial_value,
                 units=units,
-                inflows=norm_inflows,
-                outflows=norm_outflows,
+                inflows=inflows,
+                outflows=outflows,
                 non_negative=stock_default if non_negative is None else non_negative,
                 inherited_non_negative=stock_default if non_negative is None else None,
                 extra_attrs=collect_extra_attrs(stock_elem, {"name"}),
@@ -361,7 +395,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             )
 
         # Parse flows
-        for flow_elem in findall_children(variables, "flow"):
+        for flow_elem in findall_children(variables, "flow", all_namespaces=True):
             parsed_name = parse_required_name(flow_elem, "flow")
             if parsed_name is None:
                 continue
@@ -384,6 +418,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             model.flows[norm_name] = Flow(
                 name=name,
                 equation=equation,
+                implicit_equation=eqn is None,
                 units=units,
                 non_negative=flow_default if non_negative is None else non_negative,
                 inherited_non_negative=flow_default if non_negative is None else None,
@@ -396,7 +431,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             )
 
         # Parse auxiliaries
-        for aux_elem in findall_children(variables, "aux"):
+        for aux_elem in findall_children(variables, "aux", all_namespaces=True):
             parsed_name = parse_required_name(aux_elem, "aux")
             if parsed_name is None:
                 continue
@@ -428,19 +463,19 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             )
 
         # Parse modules/groups
-        for group_elem in findall_children(variables, "group"):
+        for group_elem in findall_children(variables, "group", all_namespaces=True):
             parsed_name = parse_required_name(group_elem, "group")
             if parsed_name is None:
                 continue
             name, norm_name = parsed_name
 
             members: list[str] = []
-            for entity_elem in findall_children(group_elem, "entity"):
+            for entity_elem in findall_children(group_elem, "entity", all_namespaces=True):
                 entity_name = entity_elem.get("name")
                 if not entity_name:
                     compat_issue(f"Module '{name}' includes entity with missing name; skipped")
                     continue
-                norm_member = model._normalize_name(entity_name)
+                norm_member = model.reference_key(entity_name)
                 if norm_member not in members:
                     members.append(norm_member)
 
@@ -461,33 +496,35 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
     # Determine flow from/to stocks based on stock inflows/outflows
     for stock_name, stock in model.stocks.items():
+        # Unlike declarations, flow references can use case and separator
+        # equivalents. Resolve only after all declarations have been indexed.
+        stock.inflows = [model.reference_key(name) for name in stock.inflows]
+        stock.outflows = [model.reference_key(name) for name in stock.outflows]
         for inflow in stock.inflows:
-            norm_inflow = model._normalize_name(inflow)
-            if norm_inflow in model.flows:
-                model.flows[norm_inflow].to_stock = stock_name
+            if inflow in model.flows:
+                model.flows[inflow].to_stock = stock_name
             else:
                 compat_issue(
                     f"Stock '{stock.name}' references inflow '{inflow}' that does not exist"
                 )
         for outflow in stock.outflows:
-            norm_outflow = model._normalize_name(outflow)
-            if norm_outflow in model.flows:
-                model.flows[norm_outflow].from_stock = stock_name
+            if outflow in model.flows:
+                model.flows[outflow].from_stock = stock_name
             else:
                 compat_issue(
                     f"Stock '{stock.name}' references outflow '{outflow}' that does not exist"
                 )
 
     # Parse visual positions and connectors from views
-    if model_elem is not None:
-        model.model_extra_children_xml = collect_extra_children(
-            model_elem,
-            known_child_names={"variables", "views"},
-        )
-    views = find_child(model_elem, "views") if model_elem is not None else None
+    model.model_extra_children_xml = collect_extra_children(
+        model_elem,
+        known_child_names={"variables", "views"},
+    )
+    views = find_child(model_elem, "views")
     if views is not None:
-        styles = findall_children(views, "style")
-        view_elems = findall_children(views, "view")
+        model.xml_section_attrs["views"] = dict(views.attrib)
+        styles = findall_children(views, "style", all_namespaces=True)
+        view_elems = findall_children(views, "view", all_namespaces=True)
         if styles:
             model.views_style_xml = ET.tostring(styles[0], encoding="unicode")
         model.views_extra_children_xml = collect_extra_children(
@@ -502,7 +539,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             model.views_extra_children_xml.extend(
                 ET.tostring(view_elem, encoding="unicode") for view_elem in view_elems[1:]
             )
-    view = find_child(views, "view") if views is not None else None
+    view = view_elems[0] if views is not None and view_elems else None
 
     if view is not None:
         page_width = parse_optional_float(view.get("page_width"), "view.page_width")
@@ -556,14 +593,12 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         model.view_extra_attrs = collect_extra_attrs(
             view,
             known_attr_names={
-                "show_pages",
-                "background",
                 "page_width",
                 "page_height",
                 "page_cols",
                 "page_rows",
-                "popup_graphs_are_comparative",
-                "type",
+                f"{isee}page_cols",
+                f"{isee}page_rows",
             },
         )
         model.view_extra_children_xml = collect_extra_children(
@@ -575,12 +610,18 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 ET.tostring(style_elem, encoding="unicode") for style_elem in inner_styles[1:]
             )
 
+        def view_key(name: str, variables: dict) -> str:
+            key = model.reference_key(name)
+            if key not in variables and any(identifier_key(k) == identifier_key(name) for k in variables):
+                compat_issue(f"Ambiguous view reference {name!r}; use an exact variable name.")
+            return key
+
         # Extract stock positions from view
-        for stock_elem in findall_children(view, "stock"):
+        for stock_elem in findall_children(view, "stock", all_namespaces=True):
             parsed_name = parse_required_name(stock_elem, "view.stock")
             if parsed_name is None:
                 continue
-            _, norm_name = parsed_name
+            norm_name = view_key(parsed_name[0], model.stocks)
             x_attr = parse_optional_float(stock_elem.get("x"), f"view.stock[{norm_name}].x")
             y_attr = parse_optional_float(stock_elem.get("y"), f"view.stock[{norm_name}].y")
             width_attr = parse_optional_float(
@@ -609,14 +650,17 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 if x_attr is not None or y_attr is not None:
                     model.stocks[norm_name].position_source = "user"
                 if width_attr is not None:
-                    model.stocks[norm_name].width = int(width_attr)
+                    model.stocks[norm_name].width = width_attr
                     model.stocks[norm_name].size_locked = True
                 if height_attr is not None:
-                    model.stocks[norm_name].height = int(height_attr)
+                    model.stocks[norm_name].height = height_attr
                     model.stocks[norm_name].size_locked = True
                 model.stocks[norm_name].view_extra_attrs = collect_extra_attrs(
                     stock_elem,
                     {"x", "y", "width", "height", "name", "label_side"},
+                )
+                model.stocks[norm_name].view_extra_children_xml = collect_extra_children(
+                    stock_elem, set()
                 )
                 label_side = stock_elem.get("label_side")
                 if label_side in {"top", "bottom", "left", "right"}:
@@ -625,11 +669,11 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                     compat_issue(f"Invalid label_side '{label_side}' for view.stock[{norm_name}]")
 
         # Extract flow positions from view
-        for flow_elem in findall_children(view, "flow"):
+        for flow_elem in findall_children(view, "flow", all_namespaces=True):
             parsed_name = parse_required_name(flow_elem, "view.flow")
             if parsed_name is None:
                 continue
-            _, norm_name = parsed_name
+            norm_name = view_key(parsed_name[0], model.flows)
             x_attr = parse_optional_float(flow_elem.get("x"), f"view.flow[{norm_name}].x")
             y_attr = parse_optional_float(flow_elem.get("y"), f"view.flow[{norm_name}].y")
             if norm_name in model.flows:
@@ -666,11 +710,11 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 )
 
         # Extract aux positions from view
-        for aux_elem in findall_children(view, "aux"):
+        for aux_elem in findall_children(view, "aux", all_namespaces=True):
             parsed_name = parse_required_name(aux_elem, "view.aux")
             if parsed_name is None:
                 continue
-            _, norm_name = parsed_name
+            norm_name = view_key(parsed_name[0], model.auxs)
             x_attr = parse_optional_float(aux_elem.get("x"), f"view.aux[{norm_name}].x")
             y_attr = parse_optional_float(aux_elem.get("y"), f"view.aux[{norm_name}].y")
             if norm_name in model.auxs:
@@ -684,6 +728,9 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                     aux_elem,
                     {"x", "y", "name", "label_side"},
                 )
+                model.auxs[norm_name].view_extra_children_xml = collect_extra_children(
+                    aux_elem, set()
+                )
                 label_side = aux_elem.get("label_side")
                 if label_side in {"top", "bottom", "left", "right"}:
                     model.auxs[norm_name].label_side = label_side
@@ -691,7 +738,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                     compat_issue(f"Invalid label_side '{label_side}' for view.aux[{norm_name}]")
 
         # Extract module/group view geometry
-        for group_elem in findall_children(view, "group"):
+        for group_elem in findall_children(view, "group", all_namespaces=True):
             parsed_name = parse_required_name(group_elem, "view.group")
             if parsed_name is None:
                 continue
@@ -754,17 +801,18 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             module.view_extra_children_xml = collect_extra_children(group_elem, set())
 
         # Extract connectors
-        for conn_elem in findall_children(view, "connector"):
+        for conn_elem in findall_children(view, "connector", all_namespaces=True):
+            if any(xmile_name(node.tag) == "alias" for node in conn_elem.iter()):
+                model.view_extra_children_xml.append(ET.tostring(conn_elem, encoding="unicode"))
+                continue
             uid_text = conn_elem.get("uid", "0")
-            angle_text = conn_elem.get("angle", "0")
+            angle_text = conn_elem.get("angle")
             try:
                 uid = int(uid_text)
             except ValueError:
                 compat_issue(f"Connector uid '{uid_text}' is invalid; using 0")
                 uid = 0
             angle = parse_optional_float(angle_text, f"connector[{uid}].angle")
-            if angle is None:
-                angle = 0.0
 
             from_elem = find_child(conn_elem, "from")
             to_elem = find_child(conn_elem, "to")
@@ -772,8 +820,8 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 compat_issue(f"Connector uid={uid} missing from/to endpoint; skipped")
                 continue
 
-            from_norm = model._normalize_name(from_elem.text)
-            to_norm = model._normalize_name(to_elem.text)
+            from_norm = model.reference_key(from_elem.text)
+            to_norm = model.reference_key(to_elem.text)
             if not model._has_variable(from_norm):
                 compat_issue(
                     f"Connector uid={uid} source '{from_norm}' does not match a model variable"
@@ -787,8 +835,8 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
                 uid=uid,
                 from_var=from_norm,
                 to_var=to_norm,
-                angle=angle,
-                angle_locked=True,
+                angle=angle if angle is not None else 0.0,
+                angle_locked=angle is not None,
                 extra_attrs=collect_extra_attrs(conn_elem, {"uid", "angle"}),
                 extra_children_xml=collect_extra_children(conn_elem, {"from", "to", "pts"}),
             )
@@ -821,8 +869,7 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
         if mode == "strict":
             raise StellaReservedIdentifierError(reserved_identifiers)
         compat_warnings.extend(
-            f"Variable '{name}' conflicts with a Stella/XMILE built-in and may be renamed "
-            "by Stella"
+            f"Variable '{name}' conflicts with a Stella/XMILE built-in and may be renamed by Stella"
             for name in reserved_identifiers
         )
 

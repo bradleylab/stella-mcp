@@ -14,10 +14,14 @@ import csv
 import math
 from typing import Any
 
+from .publication import Output, staged_output
 from .simulate import (
     DEFAULT_MAX_POINTS,
     _compile_runner,
     _resolve_key,
+    _run_pysd,
+    check_time_grid,
+    draining_stock_warnings,
     resolve_overrides,
     resolve_report_keys,
     simulation_backend_metadata,
@@ -26,6 +30,8 @@ from .simulate import (
 )
 from .xmile import StellaModel
 
+MAX_SCENARIOS = 200
+MAX_SWEEP_RUNS = 2_000
 _METRICS = frozenset({"final", "max", "min", "mean", "time_to_threshold"})
 
 
@@ -85,6 +91,8 @@ def _resolve_scenarios(
     """
     if not scenarios:
         raise ValueError("compare_scenarios requires at least one scenario")
+    if len(scenarios) > MAX_SCENARIOS:
+        raise ValueError(f"compare_scenarios accepts at most {MAX_SCENARIOS} scenarios plus baseline")
 
     resolved_baseline = resolve_overrides(model, baseline)
     resolved: list[tuple[str, dict[str, float]]] = []
@@ -107,7 +115,7 @@ def _resolve_scenarios(
 
 
 def _write_comparison_csv(
-    path: str,
+    output: Output,
     model: StellaModel,
     report_keys: list[str],
     base_results: Any,
@@ -135,7 +143,8 @@ def _write_comparison_csv(
             f"duplicate CSV column '{duplicate}'; check included variables and "
             "scenario names ('baseline' is reserved in CSV output)"
         )
-    table.to_csv(path, index_label="time")
+    with output.open_text() as handle:
+        table.to_csv(handle, index_label="time")
 
 
 def compare_scenarios(
@@ -145,6 +154,8 @@ def compare_scenarios(
     include: list[str] | None = None,
     max_points: int = DEFAULT_MAX_POINTS,
     save_comparison_csv: str | None = None,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Run several named override sets against a baseline and report divergence.
 
@@ -164,6 +175,8 @@ def compare_scenarios(
         Maximum points per returned series (first and last always kept).
     save_comparison_csv : str, optional
         Write a wide (variable × scenario) results table to this CSV path.
+    overwrite : bool
+        Allow replacing an existing CSV. Defaults to create only.
 
     Returns a dict with ``sim_specs``, the ``baseline`` run, and per-scenario
     ``series`` + ``delta_vs_baseline`` (final/max absolute and final percent).
@@ -171,13 +184,22 @@ def compare_scenarios(
     if max_points < 2:
         raise ValueError("max_points must be >= 2")
 
+    check_time_grid(model)
     resolved_baseline, resolved_scenarios = _resolve_scenarios(model, scenarios, baseline)
     report_keys = resolve_report_keys(model, include)
+    if save_comparison_csv is not None and any(name == "baseline" for name, _ in resolved_scenarios):
+        raise ValueError("duplicate CSV column: 'baseline' is reserved in CSV output")
 
-    with _compile_runner(model) as runner:
-        base_results = runner.run(params=resolved_baseline or None)
+    messages: dict[str, None] = {}
+    with (
+        staged_output(save_comparison_csv, overwrite) as output,
+        _compile_runner(model, messages) as runner,
+    ):
+        base_results = _run_pysd(runner, messages, params=resolved_baseline or None)
         backend = simulation_backend_metadata(model, base_results)
         base_warnings = backend["warnings"] + stock_override_warnings(model, resolved_baseline)
+        base_warnings += draining_stock_warnings(model, base_results, resolved_baseline)
+        base_warnings.extend(messages)
         base_series, base_series_warnings = summarize_run(
             base_results, report_keys, model, max_points
         )
@@ -185,9 +207,12 @@ def compare_scenarios(
         scenario_payload: list[dict[str, Any]] = []
         for name, overrides in resolved_scenarios:
             # The baseline is a reference, not a set of defaults for each case.
-            results = runner.run(params=overrides or None, reload=True)
+            messages = {}
+            results = _run_pysd(runner, messages, params=overrides or None, reload=True)
             series, warnings = summarize_run(results, report_keys, model, max_points)
-            if save_comparison_csv:
+            warnings += draining_stock_warnings(model, results, overrides)
+            warnings.extend(messages)
+            if output is not None:
                 scenario_results.append((name, results))
             scenario_payload.append({
                 "name": name,
@@ -197,28 +222,26 @@ def compare_scenarios(
                 "warnings": stock_override_warnings(model, overrides) + warnings,
             })
 
-    if save_comparison_csv:
-        _write_comparison_csv(
-            save_comparison_csv, model, report_keys, base_results, scenario_results
-        )
+        if output is not None:
+            _write_comparison_csv(output, model, report_keys, base_results, scenario_results)
 
-    return {
-        "backend": backend,
-        "sim_specs": {
-            "start": model.sim_specs.start,
-            "stop": model.sim_specs.stop,
-            "dt": model.sim_specs.dt,
-            "method": model.sim_specs.method,
-            "time_units": model.sim_specs.time_units,
-        },
-        "baseline": {
-            "overrides": resolved_baseline,
-            "series": base_series,
-            "warnings": base_warnings + base_series_warnings,
-        },
-        "scenarios": scenario_payload,
-        "csv_path": save_comparison_csv,
-    }
+        return {
+            "backend": backend,
+            "sim_specs": {
+                "start": model.sim_specs.start,
+                "stop": model.sim_specs.stop,
+                "dt": model.sim_specs.dt,
+                "method": model.sim_specs.method,
+                "time_units": model.sim_specs.time_units,
+            },
+            "baseline": {
+                "overrides": resolved_baseline,
+                "series": base_series,
+                "warnings": base_warnings + base_series_warnings,
+            },
+            "scenarios": scenario_payload,
+            "csv_path": str(output.path) if output is not None else None,
+        }
 
 
 # =============================================================================
@@ -292,7 +315,7 @@ def _reduce_metric(
 
 
 def _range_sensitivity(points: list[dict[str, Any]]) -> float | None:
-    """Average slope of the metric across the swept range:
+    """Endpoint slope of the metric across the swept range:
     ``(metric_hi - metric_lo) / (value_hi - value_lo)`` between the lowest and
     highest swept values whose metric is defined. None if fewer than two such
     points or the endpoints share a value."""
@@ -327,8 +350,8 @@ def _baseline_param_value(model: StellaModel, key: str | None) -> float | None:
 def _elasticity(
     model: StellaModel, name: str, range_sensitivity: float | None, baseline_metric: float | None
 ) -> float | None:
-    """Sensitivity normalized at the baseline: ``slope * p0 / metric0``
-    (≈ Δoutput% / Δparam%). None when any term is undefined (non-constant
+    """Endpoint slope normalized at the baseline: ``slope * p0 / metric0``.
+    None when any term is undefined (non-constant
     parameter, zero baseline metric or parameter)."""
     if range_sensitivity is None or baseline_metric in (None, 0):
         return None
@@ -338,39 +361,41 @@ def _elasticity(
     return range_sensitivity * p0 / baseline_metric
 
 
-def _expand_param_sweep(
-    model: StellaModel, spec: dict[str, Any]
-) -> tuple[str, list[float]]:
-    """Validate one parameter spec and expand it to the list of swept values.
-
-    Accepts either explicit ``values`` (≥2) or ``start``/``stop``/``steps``
-    (steps ≥ 2, start ≠ stop). Resolves the parameter name, raising the
-    shared override error (with valid names) on a typo.
-    """
+def _sweep_size(spec: dict[str, Any]) -> int:
+    """Count a parameter without constructing its grid or converting any values."""
     if not isinstance(spec, dict):
         raise ValueError("each parameter must be an object")
     name = spec.get("name")
     if not name:
         raise ValueError("each parameter needs a 'name'")
-    if _resolve_key(model, name) is None:
-        resolve_overrides(model, {name: 0.0})  # raises naming the valid variables
-    if spec.get("values") is not None:
-        values = [_require_finite(v, f"parameter '{name}' value") for v in spec["values"]]
-        if len(values) < 2:
+    if (values := spec.get("values")) is not None:
+        if not isinstance(values, (list, tuple)) or len(values) < 2:
             raise ValueError(f"parameter '{name}': 'values' needs at least 2 entries")
-        return name, values
-    start, stop, steps = spec.get("start"), spec.get("stop"), spec.get("steps")
-    if start is None or stop is None or steps is None:
+        return len(values)
+    steps = spec.get("steps")
+    if spec.get("start") is None or spec.get("stop") is None or steps is None:
         raise ValueError(
             f"parameter '{name}': provide 'values' or all of start/stop/steps"
         )
-    start = _require_finite(start, f"parameter '{name}' start")
-    stop = _require_finite(stop, f"parameter '{name}' stop")
-    steps = int(steps)
-    if steps < 2:
-        raise ValueError(f"parameter '{name}': 'steps' must be >= 2")
+    if not isinstance(steps, int) or steps < 2:
+        raise ValueError(f"parameter '{name}': 'steps' must be an integer >= 2")
+    return steps
+
+
+def _expand_param_sweep(
+    model: StellaModel, spec: dict[str, Any]
+) -> tuple[str, list[float]]:
+    """Resolve names and expand a sweep after checking the entire request's size."""
+    name = spec["name"]
+    if _resolve_key(model, name) is None:
+        resolve_overrides(model, {name: 0.0})  # raises naming the valid variables
+    if spec.get("values") is not None:
+        return name, [_require_finite(v, f"parameter '{name}' value") for v in spec["values"]]
+    start = _require_finite(spec["start"], f"parameter '{name}' start")
+    stop = _require_finite(spec["stop"], f"parameter '{name}' stop")
     if start == stop:
         raise ValueError(f"parameter '{name}': 'start' and 'stop' must differ")
+    steps = spec["steps"]
     step = (stop - start) / (steps - 1)
     return name, [start + i * step for i in range(steps)]
 
@@ -400,10 +425,10 @@ def _validate_output(
     return key, metric, threshold
 
 
-def _write_sweep_csv(path: str, metric: str, rows: list[tuple[str, float, float | None]]) -> None:
+def _write_sweep_csv(output: Output, metric: str, rows: list[tuple[str, float, float | None]]) -> None:
     """Write the long sweep table (parameter, value, metric) as CSV (stdlib —
     no pandas needed for this shape)."""
-    with open(path, "w", newline="", encoding="utf-8") as handle:
+    with output.open_text() as handle:
         writer = csv.writer(handle)
         writer.writerow(["parameter", "value", metric])
         for name, value, metric_value in rows:
@@ -419,13 +444,15 @@ def sensitivity_analysis(
     include_series: bool = False,
     save_sweep_csv: str | None = None,
     max_points: int = DEFAULT_MAX_POINTS,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """One-at-a-time parameter sensitivity of a single output metric.
 
     Sweeps each parameter across its range holding the others at their model
     baseline, reduces each run's output series to ``output.metric``, and
-    reports per-parameter metric curves plus a range slope and a
-    baseline-normalized elasticity for ranking.
+    reports per-parameter metric curves plus the endpoint slope. Elasticity
+    is that slope normalized at the baseline, not a local derivative.
 
     Parameters
     ----------
@@ -448,6 +475,8 @@ def sensitivity_analysis(
         Also attach each run's downsampled output series to its point.
     save_sweep_csv : str, optional
         Write the long (parameter, value, metric) table to this CSV path.
+    overwrite : bool
+        Allow replacing an existing CSV. Defaults to create only.
     """
     if mode != "oat":
         raise ValueError(
@@ -456,24 +485,33 @@ def sensitivity_analysis(
     if not parameters:
         raise ValueError("sensitivity_analysis requires at least one parameter")
 
+    check_time_grid(model)
     output_key, metric, threshold = _validate_output(model, output)
     output_display = model._display_name(output_key)
+    if type(max_runs) is not int or not 1 <= max_runs <= MAX_SWEEP_RUNS:
+        raise ValueError(f"max_runs must be an integer between 1 and {MAX_SWEEP_RUNS}")
+    total_runs = 0
+    for spec in parameters:
+        total_runs += _sweep_size(spec)
+        if total_runs > max_runs:
+            raise ValueError(
+                f"sweep exceeds max_runs={max_runs}; reduce steps/values "
+                f"or set max_runs up to {MAX_SWEEP_RUNS}"
+            )
     sweeps = [_expand_param_sweep(model, spec) for spec in parameters]
-
-    total_runs = sum(len(values) for _, values in sweeps)
-    if total_runs > max_runs:
-        raise ValueError(
-            f"sweep needs {total_runs} runs (> max_runs={max_runs}); "
-            "reduce steps/values or raise max_runs"
-        )
 
     report_keys = [output_key]
     csv_rows: list[tuple[str, float, float | None]] = []
 
-    with _compile_runner(model) as runner:
-        base_results = runner.run(params=None)
+    messages: dict[str, None] = {}
+    with (
+        staged_output(save_sweep_csv, overwrite) as csv_output,
+        _compile_runner(model, messages) as runner,
+    ):
+        base_results = _run_pysd(runner, messages, params=None)
         backend = simulation_backend_metadata(model, base_results)
-        warnings = backend["warnings"].copy()
+        warnings = backend["warnings"] + draining_stock_warnings(model, base_results)
+        warnings.extend(messages)
         base_times, base_values = _output_series(base_results, output_display)
         baseline_metric = _reduce_metric(base_times, base_values, metric, threshold)
         if baseline_metric is None:
@@ -491,9 +529,11 @@ def sensitivity_analysis(
             for i, value in enumerate(values):
                 # Restore all equations between parameters. Within one sweep
                 # every run overwrites the same single parameter.
-                results = runner.run(
-                    params=resolve_overrides(model, {name: value}), reload=(i == 0)
-                )
+                overrides = resolve_overrides(model, {name: value})
+                messages = {}
+                results = _run_pysd(runner, messages, params=overrides, reload=(i == 0))
+                caveats = draining_stock_warnings(model, results, overrides)
+                param_warnings.extend(f"{name}={value}: {w}" for w in [*caveats, *messages])
                 times, series_values = _output_series(results, output_display)
                 if series_values is None:
                     param_warnings.append(
@@ -519,20 +559,21 @@ def sensitivity_analysis(
                 "points": points,
                 "range_sensitivity": range_sensitivity,
                 "elasticity": _elasticity(model, name, range_sensitivity, baseline_metric),
-                "warnings": param_warnings,
+                "warnings": list(dict.fromkeys(param_warnings)),
             })
 
-    if save_sweep_csv:
-        _write_sweep_csv(save_sweep_csv, metric, csv_rows)
+        if csv_output is not None:
+            _write_sweep_csv(csv_output, metric, csv_rows)
 
-    output_payload: dict[str, Any] = {"variable": output_display, "metric": metric}
-    if metric == "time_to_threshold":
-        output_payload["threshold"] = threshold
-    return {
-        "backend": backend,
-        "output": output_payload,
-        "baseline": {"overrides": {}, "metric_value": baseline_metric},
-        "parameters": param_payload,
-        "total_runs": total_runs,
-        "warnings": warnings,
-    }
+        output_payload: dict[str, Any] = {"variable": output_display, "metric": metric}
+        if metric == "time_to_threshold":
+            output_payload["threshold"] = threshold
+        return {
+            "backend": backend,
+            "output": output_payload,
+            "baseline": {"overrides": {}, "metric_value": baseline_metric},
+            "parameters": param_payload,
+            "total_runs": total_runs,
+            "warnings": warnings,
+            "csv_path": str(csv_output.path) if csv_output is not None else None,
+        }

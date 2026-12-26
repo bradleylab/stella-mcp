@@ -7,18 +7,19 @@ splitting that surface would add indirection without isolating more behavior.
 
 from __future__ import annotations
 
-import copy
 from typing import Any
 
 from mcp.types import TextContent, Tool
 
 from ..layout_quality import layout_report_to_dict, layout_warning_suffix
+from ..mcp_resources import model_uri
 from ..model_snapshot import (
     connector_to_dict,
     model_to_summary,
     module_to_dict,
     validation_issue_to_dict,
 )
+from ..session_store import current_workspace_id
 from ..tool_results import success_result
 from ..validator import validate_model
 from .shared import (
@@ -287,11 +288,11 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         errors = validate_model(model)
         if not errors:
             return success_result(
-                "Model validation passed with no errors or warnings.",
+                f"Model validation passed with no errors or warnings. model_id={model_id}",
                 {"model_id": model_id, "passed": True, "issues": []},
             )
 
-        result_lines = ["Model validation results:"]
+        result_lines = [f"Model validation results: model_id={model_id}"]
         for error in errors:
             prefix = "ERROR" if error.severity == "error" else "WARNING"
             result_lines.append(f"  [{prefix}] {error.category}: {error.message}")
@@ -353,8 +354,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
 
     @register("get_model_xml")
     def _handle_get_model_xml(arguments: dict[str, Any]) -> ToolResponse:
-        model_id, model = get_model(arguments.get("model_id"))
-        preview = copy.deepcopy(model)
+        model_id, preview = get_model(arguments.get("model_id"))
         xml = preview.to_xml(
             for_stella=True,
             auto_layout=arguments.get("auto_layout", True),
@@ -362,7 +362,15 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             compat_mode=arguments.get("compat_mode", "permissive"),
         )
         truncated = len(xml) > 10000
+        uri = None
         if truncated:
+            if (
+                arguments.get("auto_layout", True)
+                and not arguments.get("resolve_layout_violations", False)
+                and not preview.last_export_warnings
+                and not preview.identifier_collisions()
+            ):
+                uri = model_uri(current_workspace_id.get(), model_id, xml=xml)
             xml = xml[:10000] + "\n... (truncated)"
         result = success_result(
             xml,
@@ -374,6 +382,13 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
                 "layout": layout_report_to_dict(preview.last_layout_result),
             },
         )
+        if truncated:
+            if uri:
+                result.structured_content["resource_uri"] = uri
+                hint = f"Full XML: {uri}"
+            else:
+                hint = "Use save_model with a fresh path and the same layout options; review warnings first."
+            result.content.append(TextContent(type="text", text=f"model_id={model_id}. {hint}"))
         if preview.last_export_warnings:
             result.content.append(
                 TextContent(

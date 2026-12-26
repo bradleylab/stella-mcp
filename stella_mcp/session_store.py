@@ -9,16 +9,21 @@ whose existing tool calls do not include that argument.
 from __future__ import annotations
 
 import asyncio
+import copy
+import threading
 import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Literal
 
+from .jobs import Jobs
 from .xmile import StellaModel
 
 LEGACY_WORKSPACE_ID = "legacy"
+current_workspace_id = ContextVar("stella_workspace_id", default=LEGACY_WORKSPACE_ID)
 DEFAULT_TOMBSTONE_LIMIT = 1024
 _TombstoneReason = Literal["expired", "revoked"]
 
@@ -63,6 +68,20 @@ class _WorkspaceState:
     current_model_id: str | None = None
     expires_at: float | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    closed: threading.Event = field(default_factory=threading.Event)
+
+    def fork(self) -> _WorkspaceState:
+        # Batch changes replace a registry entry; readers copy just their target.
+        return _WorkspaceState(self.models.copy(), self.current_model_id, self.expires_at)
+
+    def accept(self, result: _WorkspaceState) -> None:
+        self.models = result.models
+        self.current_model_id = result.current_model_id
+
+
+worker_state: ContextVar[tuple[str, _WorkspaceState] | None] = ContextVar(
+    "worker_state", default=None
+)
 
 
 class WorkspaceStore:
@@ -76,6 +95,7 @@ class WorkspaceStore:
     ) -> None:
         if tombstone_limit <= 0:
             raise ValueError("tombstone_limit must be greater than zero")
+        self.jobs = Jobs()
         self._clock = clock
         self._tombstone_limit = tombstone_limit
         self._workspaces: dict[str, _WorkspaceState] = {
@@ -83,9 +103,10 @@ class WorkspaceStore:
         }
         self._tombstones: OrderedDict[str, _TombstoneReason] = OrderedDict()
 
-    def _remember_tombstone(
+    def _retire(
         self, workspace_id: str, reason: _TombstoneReason
     ) -> None:
+        self._workspaces.pop(workspace_id).closed.set()
         self._tombstones[workspace_id] = reason
         self._tombstones.move_to_end(workspace_id)
         while len(self._tombstones) > self._tombstone_limit:
@@ -110,6 +131,9 @@ class WorkspaceStore:
         """Resolve an active workspace or raise a stable lifecycle error."""
         if not isinstance(workspace_id, str) or not workspace_id:
             raise WorkspaceNotFoundError("workspace_id must be a non-empty string")
+        worker = worker_state.get()
+        if worker is not None and worker[0] == workspace_id:
+            return worker[1]
         tombstone = self._tombstones.get(workspace_id)
         if tombstone == "expired":
             raise WorkspaceExpiredError(f"Workspace '{workspace_id}' has expired")
@@ -119,8 +143,7 @@ class WorkspaceStore:
         if state is None:
             raise WorkspaceNotFoundError(f"Unknown workspace_id '{workspace_id}'")
         if state.expires_at is not None and self._clock() >= state.expires_at:
-            del self._workspaces[workspace_id]
-            self._remember_tombstone(workspace_id, "expired")
+            self._retire(workspace_id, "expired")
             raise WorkspaceExpiredError(f"Workspace '{workspace_id}' has expired")
         return state
 
@@ -129,8 +152,7 @@ class WorkspaceStore:
         if workspace_id == LEGACY_WORKSPACE_ID:
             raise WorkspaceError("The legacy compatibility workspace cannot be revoked")
         self.require(workspace_id)
-        del self._workspaces[workspace_id]
-        self._remember_tombstone(workspace_id, "revoked")
+        self._retire(workspace_id, "revoked")
 
     def lock_for(self, workspace_id: str) -> asyncio.Lock:
         """Return the lifecycle-bound serialization lock for a workspace."""
@@ -151,6 +173,13 @@ class WorkspaceStore:
             raise ValueError(f"Unknown model_id '{resolved_id}' for this workspace")
         state.current_model_id = resolved_id
         return resolved_id, model
+
+    def snapshot(self, workspace_id: str, model_id: str | None) -> tuple[str, StellaModel]:
+        """Resolve without selecting, and isolate computed layout and export state."""
+        key = model_id or self.require(workspace_id).current_model_id
+        if not key:
+            raise ValueError("No model created in this workspace. Use create_model first.")
+        return key, copy.deepcopy(self.lookup(workspace_id, key))
 
     def lookup(self, workspace_id: str, model_id: str) -> StellaModel:
         """Return a named model without changing the workspace's current pointer."""
@@ -212,6 +241,11 @@ class WorkspaceStore:
             raise ValueError(f"Unknown model_id '{model_id}' for this workspace")
         state.models[model_id] = model
 
+    def inactive(self, state: _WorkspaceState) -> bool:
+        return state.closed.is_set() or (
+            state.expires_at is not None and self._clock() >= state.expires_at
+        )
+
     def cleanup_expired(self) -> int:
         """Remove expired workspaces while retaining bounded error classification."""
         now = self._clock()
@@ -223,13 +257,13 @@ class WorkspaceStore:
             and now >= state.expires_at
         ]
         for workspace_id in expired:
-            del self._workspaces[workspace_id]
-            self._remember_tombstone(workspace_id, "expired")
+            self._retire(workspace_id, "expired")
         return len(expired)
 
     def clear(self, workspace_id: str | None = None) -> None:
         """Clear one workspace, or reset all workspaces for tests and shutdown."""
         if workspace_id is None:
+            self.jobs = Jobs()
             self._workspaces = {LEGACY_WORKSPACE_ID: _WorkspaceState()}
             self._tombstones.clear()
             return

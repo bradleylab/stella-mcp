@@ -7,15 +7,17 @@ independent and focused on the shared file/template boundary.
 
 from __future__ import annotations
 
+import base64
 from pathlib import Path
 from typing import Any
 
-from mcp.types import Tool
+from mcp.types import ImageContent, Tool
 
 from ..layout_quality import layout_report_to_dict, layout_warning_suffix
 from ..model_snapshot import model_to_summary, template_info_to_dict
+from ..publication import staged_output
 from ..render_svg import render_model_svg
-from ..templates import get_template_info, load_template_model, save_user_template
+from ..templates import _save_template_snapshot, get_template_info, load_template_model
 from ..templates import list_templates as list_available_templates
 from ..tool_results import success_result
 from ..xmile import parse_stmx
@@ -83,6 +85,11 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "description": (
                             "Optional output path (.svg); parent directory must exist"
                         ),
+                    },
+                    "include_image": {
+                        "type": "boolean",
+                        "description": "Also send an SVG image block. Text and structured SVG remain available.",
+                        "default": False,
                     },
                     "auto_layout": {
                         "type": "boolean",
@@ -190,13 +197,6 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "items": {"type": "string"},
                         "description": "Optional tags for discovery/filtering",
                     },
-                    "overwrite": {
-                        "type": "boolean",
-                        "description": (
-                            "Whether to overwrite an existing user template with the same name"
-                        ),
-                        "default": False,
-                    },
                 },
                 "required": ["template_name"],
             },
@@ -216,13 +216,16 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         filepath = Path(arguments["filepath"])
         if not filepath.suffix:
             filepath = filepath.with_suffix(".stmx")
-        xml_content = model.to_xml(
-            for_stella=filepath.suffix.lower() == ".stmx",
-            auto_layout=arguments.get("auto_layout", True),
-            resolve_layout_violations=arguments.get("resolve_layout_violations", False),
-            compat_mode=arguments.get("compat_mode", "permissive"),
-        )
-        filepath.write_text(xml_content, encoding="utf-8")
+        with staged_output(filepath, arguments.get("overwrite", False)) as output:
+            filepath = output.path
+            xml_content = model.to_xml(
+                for_stella=filepath.suffix.lower() == ".stmx",
+                auto_layout=arguments.get("auto_layout", True),
+                resolve_layout_violations=arguments.get("resolve_layout_violations", False),
+                compat_mode=arguments.get("compat_mode", "permissive"),
+            )
+            with output.open_text() as stream:
+                stream.write(xml_content)
         warning_suffix = compat_warning_suffix(model.last_export_warnings)
         layout_suffix = layout_warning_suffix(model.last_layout_result)
         return success_result(
@@ -238,27 +241,28 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
     @register("render_diagram")
     def _handle_render_diagram(arguments: dict[str, Any]) -> ToolResponse:
         model_id, model = get_model(arguments.get("model_id"))
-        if arguments.get("auto_layout", True):
-            model._auto_layout()
-            if model.modules:
-                model.auto_place_module_boxes(only_missing=True)
-        else:
-            model._recalculate_flow_points()
-            model._calculate_connector_angles()
-            model._position_orphan_flows()
-        svg = render_model_svg(model)
-        result: dict[str, Any] = {"model_id": model_id, "svg": svg, "filepath": None}
-        filepath = arguments.get("filepath")
-        if filepath:
-            path = Path(filepath)
-            if not path.suffix:
-                path = path.with_suffix(".svg")
-            path.write_text(svg, encoding="utf-8")
-            result["filepath"] = str(path)
+        path = Path(arguments["filepath"]) if "filepath" in arguments else None
+        if path and not path.suffix:
+            path = path.with_suffix(".svg")
+        with staged_output(path, arguments.get("overwrite", False)) as output:
+            if arguments.get("auto_layout", True):
+                model._auto_layout()
+                if model.modules:
+                    model.auto_place_module_boxes(only_missing=True)
+            else:
+                model._recalculate_flow_points()
+                model._calculate_connector_angles()
+                model._position_orphan_flows()
+            svg = render_model_svg(model)
+            result: dict[str, Any] = {"model_id": model_id, "svg": svg, "filepath": None}
+            if output:
+                with output.open_text() as stream:
+                    stream.write(svg)
+                result["filepath"] = str(output.path)
         suffix = f" -> {result['filepath']}" if result["filepath"] else ""
-        return success_result(
+        response = success_result(
             (
-                f"Rendered model_id={model_id} to SVG ({len(svg)} bytes){suffix}"
+                f"Rendered model_id={model_id} to SVG ({len(svg.encode())} bytes){suffix}"
                 f"{layout_warning_suffix(model.last_layout_result)}"
             ),
             {
@@ -266,6 +270,13 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
                 "layout": layout_report_to_dict(model.last_layout_result),
             },
         )
+
+        if arguments.get("include_image"):
+            response.content.append(ImageContent(
+                type="image", mime_type="image/svg+xml",
+                data=base64.b64encode(svg.encode()).decode("ascii"),
+            ))
+        return response
 
     @register("read_model")
     def _handle_read_model(arguments: dict[str, Any]) -> ToolResponse:
@@ -279,6 +290,9 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         n_flows = len(model.flows)
         n_aux = len(model.auxs)
         warning_suffix = compat_warning_suffix(model.compatibility_warnings)
+        if model.invalid_settings:
+            fields = ", ".join(sorted(model.invalid_settings))
+            warning_suffix += f" Use set_sim_specs to repair {fields} before saving or simulating."
         return success_result(
             (
                 f"Loaded model '{model.name}' as model_id={model_id} "
@@ -343,18 +357,20 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             (
                 f"Loaded template '{info.name}' [{info.source}] as model_id={model_id} "
                 f"with {n_stocks} stocks, {n_flows} flows, {n_aux} auxiliaries"
+                f"{compat_warning_suffix(model.compatibility_warnings)}"
             ),
             {
                 "model_id": model_id,
                 "template": template_info_to_dict(info),
                 "model": model_to_summary(model_id, model),
+                "compatibility_warnings": list(model.compatibility_warnings),
             },
         )
 
     @register("save_as_template")
     def _handle_save_as_template(arguments: dict[str, Any]) -> ToolResponse:
         model_id, model = get_model(arguments.get("model_id"))
-        info = save_user_template(
+        info = _save_template_snapshot(
             arguments["template_name"],
             model,
             overwrite=arguments.get("overwrite", False),
@@ -364,5 +380,8 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         return success_result(
             f"Saved model_id={model_id} as template '{info.name}' at {info.path}"
             f"{compat_warning_suffix(model.last_export_warnings)}",
-            {"template": template_info_to_dict(info)},
+            {
+                "template": template_info_to_dict(info),
+                "compatibility_warnings": list(model.last_export_warnings),
+            },
         )

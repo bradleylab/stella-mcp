@@ -12,8 +12,8 @@ from typing import Any
 
 from mcp.types import Tool
 
-from ..analysis import compare_scenarios, sensitivity_analysis
-from ..calibrate import calibrate
+from ..analysis import MAX_SCENARIOS, MAX_SWEEP_RUNS, compare_scenarios, sensitivity_analysis
+from ..calibrate import MAX_DE_GENERATIONS, MAX_DE_POPSIZE, MAX_NFEV, calibrate
 from ..simulate import run_simulation
 from ..tool_results import success_result
 from .shared import (
@@ -83,13 +83,17 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                     "scenarios": {
                         "type": "array",
                         "minItems": 1,
+                        "maxItems": MAX_SCENARIOS,
                         "description": "Named override sets to compare (names must be unique)",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "name": {
                                     "type": "string",
-                                    "description": "Unique scenario label",
+                                    "description": (
+                                        "Unique scenario label ('baseline' is reserved only "
+                                        "when writing a comparison CSV)"
+                                    ),
                                 },
                                 "overrides": {
                                     "type": "object",
@@ -138,8 +142,9 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
             description=(
                 "One-at-a-time sensitivity: sweep each parameter across a range "
                 "(holding the others at their baseline) and report how one chosen "
-                "output metric responds, with a range slope and a "
-                "baseline-normalized elasticity for ranking. Requires the "
+                "output metric responds. range_sensitivity is the slope between "
+                "the lowest and highest parameter values with defined metrics. "
+                "Elasticity is that endpoint slope normalized at the baseline. Requires the "
                 "optional pysd dependency (pip install 'stella-mcp[sim]')."
             ),
             input_schema={
@@ -168,10 +173,12 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                                 "steps": {
                                     "type": "integer",
                                     "minimum": 2,
+                                    "maximum": MAX_SWEEP_RUNS,
                                     "description": "Number of evenly spaced sweep points",
                                 },
                                 "values": {
                                     "type": "array",
+                                    "maxItems": MAX_SWEEP_RUNS,
                                     "items": {"type": "number"},
                                     "minItems": 2,
                                     "description": (
@@ -224,6 +231,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "type": "integer",
                         "default": 200,
                         "minimum": 1,
+                        "maximum": MAX_SWEEP_RUNS,
                         "description": (
                             "Hard cap on total swept runs; the call errors "
                             "rather than truncating a larger sweep"
@@ -361,12 +369,14 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "type": "integer",
                         "default": 1000,
                         "minimum": 1,
+                        "maximum": MAX_NFEV,
                         "description": "least_squares function-evaluation cap",
                     },
                     "maxiter": {
                         "type": ["integer", "null"],
                         "default": 100,
                         "minimum": 1,
+                        "maximum": MAX_DE_GENERATIONS,
                         "description": (
                             "differential_evolution generation cap (default 100)"
                         ),
@@ -375,6 +385,7 @@ def build_tools(shared: SharedSchemas | None = None) -> list[Tool]:
                         "type": "integer",
                         "default": 15,
                         "minimum": 1,
+                        "maximum": MAX_DE_POPSIZE,
                         "description": "differential_evolution population multiplier",
                     },
                     "seed": {
@@ -428,6 +439,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             max_points=arguments.get("max_points", 101),
             include=arguments.get("include"),
             save_results_csv=arguments.get("save_results_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         finals = ", ".join(
             f"{series['name']}={series['summary']['final']}"
@@ -450,6 +462,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             include=arguments.get("include"),
             max_points=arguments.get("max_points", 101),
             save_comparison_csv=arguments.get("save_comparison_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         lines = []
         for scenario in result["scenarios"]:
@@ -482,6 +495,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             max_runs=arguments.get("max_runs", 200),
             include_series=arguments.get("include_series", False),
             save_sweep_csv=arguments.get("save_sweep_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         ranked = sorted(
             result["parameters"],
@@ -501,7 +515,9 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         return success_result(
             f"Swept {len(result['parameters'])} parameter(s) over {result['total_runs']} "
             f"run(s) for {result['output']['variable']} ({result['output']['metric']}) on "
-            f"model_id={model_id}. Ranked by |elasticity|: {ranking}"
+            f"model_id={model_id}. Ranked by |elasticity|: {ranking}. "
+            "Elasticity is the endpoint slope normalized at the baseline "
+            "(slope × baseline parameter / baseline metric), not a local derivative."
             + _warning_text(result["warnings"] + [
                 warning for item in result["parameters"] for warning in item["warnings"]
             ]),
@@ -525,6 +541,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             seed=arguments.get("seed", 0),
             return_fit_series=arguments.get("return_fit_series", False),
             save_fit_csv=arguments.get("save_fit_csv"),
+            overwrite=arguments.get("overwrite", False),
         )
         fitted = ", ".join(
             f"{parameter['name']}={parameter['fitted']:.4g}"
@@ -536,12 +553,18 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
             for parameter in result["parameters"]
         )
         weighted_rmse = result["objective"]["weighted_rmse"]
-        status = (
-            "converged" if result["optimizer"]["converged"] else "did NOT converge"
-        )
+        optimizer = result["optimizer"]
+        status = "converged" if optimizer["converged"] else "did NOT converge"
+        reason = ""
+        if not optimizer["converged"]:
+            limit = "max_nfev" if optimizer["method"] == "least_squares" else "maxiter"
+            reason = (
+                f" {optimizer['message']} Check the bounds and "
+                f"{limit}={optimizer['config'][limit]} before relying on this fit."
+            )
         return success_result(
-            f"Calibrated {len(result['parameters'])} parameter(s) on model_id={model_id} "
-            f"via {result['optimizer']['method']} ({status}, weighted RMSE="
-            f"{weighted_rmse:.4g}). Fitted: {fitted}" + _warning_text(result["warnings"]),
+            f"Calibration on model_id={model_id} via {optimizer['method']} "
+            f"({status}, weighted RMSE={weighted_rmse:.4g}).{reason} Parameters: {fitted}"
+            + _warning_text(result["warnings"]),
             {"model_id": model_id, **result},
         )

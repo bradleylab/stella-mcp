@@ -203,3 +203,15 @@ def test_lifecycle_successes_use_output_schema_validation(monkeypatch, tool_name
 
     assert result.is_error is True
     assert result.structured_content["error"]["code"] == "internal_error"
+
+
+@pytest.mark.parametrize("protocol", ["2026-07-28", "2027-01-01"])
+def test_modern_never_routes_to_legacy(protocol):
+    for args in ({}, {"workspace_id": "legacy"}):
+        denied = asyncio.run(server_mod.call_tool("list_models", args, protocol_version=protocol))
+        assert denied.is_error and denied.structured_content["error"]["code"] == "workspace_not_found"
+
+
+def test_legacy_omission_is_not_an_explicit_null():
+    denied = asyncio.run(server_mod.call_tool("list_models", {"workspace_id": None}))
+    assert denied.is_error and denied.structured_content["error"]["code"] == "workspace_not_found"

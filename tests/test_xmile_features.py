@@ -23,9 +23,7 @@ from tests.support.model_fidelity import unsupported_xml_signature
 _CORPUS = Path(__file__).parent / "fixtures" / "external_corpus" / "sdxorg"
 _ARRAY = _CORPUS / "samples" / "arrays" / "a2a" / "a2a.stmx"
 _ARRAY_GF = _CORPUS / "samples" / "arrays" / "non-a2a" / "non-a2a-gf.stmx"
-_NESTED = (
-    _CORPUS / "samples" / "bpowers-hares_and_lynxes_modules" / "model.stmx"
-)
+_NESTED = _CORPUS / "samples" / "bpowers-hares_and_lynxes_modules" / "model.stmx"
 _SIR = _CORPUS / "samples" / "SIR" / "SIR.stmx"
 
 
@@ -60,7 +58,7 @@ def test_detect_xmile_features_distinguishes_groups_from_module_instances():
 @pytest.mark.parametrize(
     ("path", "expected_codes"),
     [
-        (_ARRAY, ("xmile.arrays",)),
+        (_ARRAY, ("xmile.arrays", "xmile.instantaneous_flows")),
         (_NESTED, ("xmile.module_instances", "xmile.nested_models")),
     ],
 )
@@ -178,11 +176,88 @@ def test_mcp_strict_import_returns_structured_compatibility_error():
     assert result.is_error is True
     assert result.structured_content["error"] == {
         "code": "unsupported_model_feature",
-        "message": "Unsupported XMILE model features: xmile.arrays",
+        "message": "Unsupported XMILE model features: xmile.arrays, xmile.instantaneous_flows",
         "category": "compatibility",
-        "feature_codes": ["xmile.arrays"],
+        "feature_codes": ["xmile.arrays", "xmile.instantaneous_flows"],
         "findings": [
             model_finding.to_dict()
             for model_finding in detect_xmile_features(ET.parse(_ARRAY).getroot()).findings
         ],
     }
+
+
+@pytest.mark.parametrize("kind", ["conveyor", "queue"])
+def test_special_stocks_survive_as_opaque_xml_but_never_run(kind, monkeypatch, tmp_path):
+    source = Path(__file__).parent / "fixtures" / "xmile" / f"{kind}.xmile"
+    with pytest.raises(UnsupportedModelFeatureError, match=kind):
+        parse_stmx(str(source), compat_mode="strict")
+    model = parse_stmx(str(source))
+    assert kind in model.xmile_feature_report.preserved_only[0].locations[0]
+    monkeypatch.setattr("stella_mcp.simulate._import_pysd", lambda: pytest.fail("imported PySD"))
+    with pytest.raises(UnsupportedModelFeatureError, match=kind):
+        run_simulation(model)
+    with pytest.raises(UnsupportedModelFeatureError, match=kind):
+        model.to_xml(compat_mode="strict")
+    output = tmp_path / source.name
+    output.write_text(model.to_xml(auto_layout=False))
+    root = ET.parse(output)
+    assert root.find(f".//{{*}}variables/{{*}}stock/{{*}}{kind}") is not None
+    if kind == "conveyor":
+        assert root.findtext(".//{*}conveyor/{*}len") == "4"
+        assert root.find(".//{*}flow[@name='Departures']/{*}eqn") is None
+    with pytest.raises(UnsupportedModelFeatureError, match=kind):
+        parse_stmx(str(output), compat_mode="strict")
+
+
+@pytest.mark.parametrize("prefix", ["", "isee:"])
+def test_instantaneous_flows_preserved_but_not_simulated(prefix, tmp_path, monkeypatch):
+    source = tmp_path / "instant.xmile"
+    source.write_text(f"""<xmile xmlns:isee="http://iseesystems.com/XMILE">
+        <sim_specs {prefix}instantaneous_flows="true"/><model><variables/></model></xmile>""")
+    with pytest.raises(UnsupportedModelFeatureError, match="instantaneous_flows"):
+        parse_stmx(str(source), compat_mode="strict")
+    model = parse_stmx(str(source))
+    monkeypatch.setattr("stella_mcp.simulate._import_pysd", lambda: pytest.fail("imported PySD"))
+    with pytest.raises(UnsupportedModelFeatureError, match="instantaneous_flows"):
+        run_simulation(model)
+    with pytest.raises(UnsupportedModelFeatureError, match="instantaneous_flows"):
+        model.to_xml(compat_mode="strict")
+    specs = ET.fromstring(model.to_xml(auto_layout=False)).find("{*}sim_specs")
+    assert [v for k, v in specs.items() if k.endswith("instantaneous_flows")] == ["true"]
+
+
+def test_mixed_namespaces_select_document_order_and_scan_all_declarations(tmp_path):
+    path = tmp_path / "mixed.xmile"
+    path.write_text("""<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
+        xmlns:i="http://iseesystems.com/XMILE" xmlns:e="urn:extension">
+        <i:model name="Main"><variables>
+          <i:stock name="First"><eqn>1</eqn><e:conveyor/></i:stock>
+          <stock name="Second"><eqn>2</eqn></stock>
+          <i:aux name="Third"><eqn>3</eqn></i:aux><aux name="Fourth"><eqn>4</eqn></aux>
+        </variables></i:model>
+        <model name="Other"><variables><i:stock name="Wait"><queue/></i:stock></variables></model>
+    </xmile>""")
+    model = parse_stmx(str(path))
+    assert list(model.stocks) == ["First", "Second"]
+    assert list(model.auxs) == ["Third", "Fourth"]
+    codes = model.xmile_feature_report.preserved_only_codes
+    assert any("queue" in code for code in codes)
+    assert not any("conveyor" in code for code in codes)
+    root = ET.fromstring(model.to_xml(auto_layout=False))
+    assert [e.get("name") for e in root.findall("{*}model")] == ["Main", "Other"]
+    assert root.find(".//{urn:extension}conveyor") is not None
+
+
+def test_namespace_shadow_does_not_hide_unsupported_content(tmp_path):
+    path = tmp_path / "shadow.xmile"
+    path.write_text("""<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
+        xmlns:i="http://iseesystems.com/XMILE"><model>
+        <i:variables><stock name="Hold"><queue/></stock></i:variables>
+        <variables><aux name="Active"><eqn>1</eqn></aux></variables>
+    </model></xmile>""")
+    with pytest.raises(UnsupportedModelFeatureError, match="queue"):
+        parse_stmx(str(path), compat_mode="strict")
+    model = parse_stmx(str(path))
+    assert list(model.auxs) == ["Active"]
+    root = ET.fromstring(model.to_xml(auto_layout=False))
+    assert root.find(".//{http://iseesystems.com/XMILE}variables/{*}stock/{*}queue") is not None

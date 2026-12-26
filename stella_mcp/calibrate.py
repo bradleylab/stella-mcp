@@ -23,20 +23,27 @@ import csv
 import math
 from typing import Any
 
+from .publication import Output, staged_output
 from .simulate import (
     DEFAULT_MAX_POINTS,
     SimulationDependencyError,
     _compile_runner,
     _resolve_key,
+    _run_pysd,
+    check_simulation_model,
     constant_parameter_value,
+    draining_stock_warnings,
     resolve_overrides,
     simulation_backend_metadata,
     summarize_run,
 )
 from .xmile import StellaModel
-from .xmile_features import ensure_supported_for_simulation
 
 SEED = 0
+MAX_NFEV = 10_000
+MAX_DE_GENERATIONS = 1_000
+MAX_DE_POPSIZE = 100
+MAX_DE_EVALUATIONS = 100_000
 _METHODS = frozenset({"least_squares", "differential_evolution"})
 _DEFAULT_MAX_NFEV = 1000
 _DEFAULT_POPSIZE = 15
@@ -71,10 +78,9 @@ def _require_finite(value: Any, label: str) -> float:
     return numeric
 
 
-def _positive_int(value: Any, label: str) -> int:
-    """Require a non-boolean integer greater than or equal to one."""
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{label} must be an integer greater than or equal to 1")
+def _budget(value: Any, label: str, maximum: int) -> int:
+    if type(value) is not int or not 1 <= value <= maximum:
+        raise ValueError(f"{label} must be an integer between 1 and {maximum}")
     return value
 
 
@@ -244,12 +250,12 @@ def _make_residual_fn(
     """
     import numpy as np
 
-    state: dict[str, Any] = {"last_feasible": None, "penalty_count": 0}
+    state: dict[str, Any] = {"last_feasible": None, "penalty_count": 0, "warnings": {}}
 
     def residual_fn(x: Any) -> Any:
         params = {display_keys[i]: float(x[i]) for i in range(len(display_keys))}
         try:
-            results = runner.run(params=params)
+            results = _run_pysd(runner, state["warnings"], params=params)
         except Exception:  # any PySD failure on a bad trial -> penalty, not a crash
             results = None
         res = _residual_vector(results, obs_times, targets)
@@ -499,7 +505,7 @@ def _de_rng_kwarg(seed: int) -> dict[str, int]:
 
 
 def _write_fit_csv(
-    path: str, obs: dict[str, Any], fit_results: Any
+    output: Output, obs: dict[str, Any], fit_results: Any
 ) -> None:
     """Long table: time, target, observed, fitted (fitted = best-fit sim
     interpolated onto the observation times)."""
@@ -507,7 +513,7 @@ def _write_fit_csv(
 
     obs_times = obs["times"]
     sim_times = np.asarray([float(t) for t in fit_results.index], dtype=float)
-    with open(path, "w", newline="", encoding="utf-8") as handle:
+    with output.open_text() as handle:
         writer = csv.writer(handle)
         writer.writerow(["time", "target", "observed", "fitted"])
         for _key, display, values in obs["targets"]:
@@ -538,6 +544,8 @@ def calibrate(
     seed: int = SEED,
     return_fit_series: bool = False,
     save_fit_csv: str | None = None,
+    *,
+    overwrite: bool = False,
 ) -> dict[str, Any]:
     """Fit constant model parameters to an observed time-series.
 
@@ -573,12 +581,14 @@ def calibrate(
         Also return the best-fit downsampled series for each target.
     save_fit_csv : str, optional
         Write a long (time, target, observed, fitted) CSV.
+    overwrite : bool
+        Allow replacing an existing CSV, except the observations or an alias.
 
     Returns the fitted parameters (with bounds, ``at_bound`` flags, and
     linearized ``std_error``), the objective trajectory, convergence state, and
     warnings.
     """
-    ensure_supported_for_simulation(model.xmile_feature_report)
+    check_simulation_model(model)
 
     if method not in _METHODS:
         raise ValueError(f"method '{method}' must be one of {sorted(_METHODS)}")
@@ -586,158 +596,176 @@ def calibrate(
         raise ValueError(f"objective '{objective}' not supported; only 'sse' is available")
     if not isinstance(parameters, list) or not parameters:
         raise ValueError("calibrate requires at least one parameter (a non-empty array)")
-    max_nfev = _positive_int(max_nfev, "max_nfev")
-    maxiter = None if maxiter is None else _positive_int(maxiter, "maxiter")
-    popsize = _positive_int(popsize, "popsize")
+    max_nfev = _budget(max_nfev, "max_nfev", MAX_NFEV)
+    maxiter_eff = (
+        _DEFAULT_DE_MAXITER if maxiter is None else _budget(maxiter, "maxiter", MAX_DE_GENERATIONS)
+    )
+    popsize = _budget(popsize, "popsize", MAX_DE_POPSIZE)
+    if method == "differential_evolution":
+        # SciPy evaluates an initial population (at least five members) before
+        # the generations. Its optional final polishing is outside that budget.
+        population = max(5, popsize * len(parameters))
+        if (maxiter_eff + 1) * population > MAX_DE_EVALUATIONS:
+            raise ValueError(
+                f"differential_evolution exceeds {MAX_DE_EVALUATIONS} population evaluations; "
+                "reduce maxiter, popsize or the number of parameters"
+            )
     seed = _seed_int(seed)
 
-    try:
-        import numpy as np
-        from scipy import optimize
-
-        obs = _load_observations(observations, model)
-    except ImportError as exc:
-        raise SimulationDependencyError(
-            "Calibration requires the optional simulation dependencies. "
-            "Install with: pip install 'stella-mcp[sim]'"
-        ) from exc
-    specs = model.sim_specs
-    warnings_out = _check_obs_window(obs["times"], specs.start, specs.stop, specs.dt)
-    warnings_out += _multi_scale_warning(obs["targets"], weights)
-
-    names, display_keys, x0_list, lower, upper = _setup_parameters(model, parameters, method)
-    target_displays = [display for _key, display, _values in obs["targets"]]
-    weight_list = _resolve_weights(model, weights, target_displays)
-    residual_targets = [
-        (display, weight_list[i], values)
-        for i, (_key, display, values) in enumerate(obs["targets"])
-    ]
-    n_residuals = len(obs["targets"]) * int(obs["times"].size)
-    x0 = np.asarray(x0_list, dtype=float)
-    n_params = len(x0_list)
-
-    with _compile_runner(model) as runner:
-        residual_fn, state = _make_residual_fn(
-            runner, display_keys, obs["times"], residual_targets, n_residuals
-        )
-        r0 = residual_fn(x0)
-        if state["last_feasible"] is None:
-            raise ValueError(
-                "the initial parameter guess produces a non-finite simulation; "
-                "provide an `initial` (or bounds) inside the model's valid region"
-            )
-        sse_initial = _sse(r0)
-
-        if method == "least_squares":
-            result = optimize.least_squares(
-                residual_fn, x0, bounds=(lower, upper), max_nfev=max_nfev
-            )
-            x_fit = np.asarray(result.x, dtype=float)
-            nfev = int(result.nfev)
-            converged = bool(result.status > 0)
-            optimizer_status: int | bool = int(result.status)
-            optimizer_message = str(result.message)
-            optimizer_config = {
-                "max_nfev": max_nfev,
-                "maxiter": None,
-                "popsize": None,
-                "seed": None,
-            }
-            sse_final = float(2.0 * result.cost)
-            at_bounds = _at_bounds_mask(x_fit, lower, upper)
-            std_error, cov_warnings = _least_squares_std_error(
-                result, n_residuals, n_params, at_bounds
-            )
-            warnings_out += cov_warnings
-        else:  # differential_evolution
-            bounds = list(zip(lower, upper, strict=True))
-            maxiter_eff = maxiter if maxiter is not None else _DEFAULT_DE_MAXITER
-            result = optimize.differential_evolution(
-                lambda x: _sse(residual_fn(x)),
-                bounds,
-                maxiter=maxiter_eff,
-                popsize=popsize,
-                **_de_rng_kwarg(seed),
-            )
-            x_fit = np.asarray(result.x, dtype=float)
-            nfev = int(result.nfev)
-            converged = bool(result.success)
-            optimizer_status = bool(result.success)
-            optimizer_message = str(result.message)
-            optimizer_config = {
-                "max_nfev": None,
-                "maxiter": maxiter_eff,
-                "popsize": popsize,
-                "seed": seed,
-            }
-            sse_final = float(result.fun)
-            at_bounds = _at_bounds_mask(x_fit, lower, upper)
-            std_error = None
-
-        fit_params = {display_keys[i]: float(x_fit[i]) for i in range(n_params)}
+    protected = observations.get("csv_path") if isinstance(observations, dict) else None
+    with staged_output(save_fit_csv, overwrite, protected=protected) as output:
         try:
-            fit_results = runner.run(params=fit_params)
-        except Exception as exc:
-            raise ValueError("best-fit parameter set could not be simulated") from exc
-        target_metrics = _target_fit_metrics(fit_results, obs, model)
-        fit_series = None
-        if return_fit_series:
-            report_keys = [key for key, _display, _values in obs["targets"]]
-            fit_series, fit_warnings = summarize_run(
-                fit_results, report_keys, model, DEFAULT_MAX_POINTS
+            import numpy as np
+            from scipy import optimize
+
+            obs = _load_observations(observations, model)
+        except ImportError as exc:
+            raise SimulationDependencyError(
+                "Calibration requires the optional simulation dependencies. "
+                "Install with: pip install 'stella-mcp[sim]'"
+            ) from exc
+        specs = model.sim_specs
+        warnings_out = _check_obs_window(obs["times"], specs.start, specs.stop, specs.dt)
+        warnings_out += _multi_scale_warning(obs["targets"], weights)
+
+        names, display_keys, x0_list, lower, upper = _setup_parameters(model, parameters, method)
+        target_displays = [display for _key, display, _values in obs["targets"]]
+        weight_list = _resolve_weights(model, weights, target_displays)
+        residual_targets = [
+            (display, weight_list[i], values)
+            for i, (_key, display, values) in enumerate(obs["targets"])
+        ]
+        n_residuals = len(obs["targets"]) * int(obs["times"].size)
+        x0 = np.asarray(x0_list, dtype=float)
+        n_params = len(x0_list)
+
+        messages: dict[str, None] = {}
+        with _compile_runner(model, messages) as runner:
+            residual_fn, state = _make_residual_fn(
+                runner, display_keys, obs["times"], residual_targets, n_residuals
             )
-            warnings_out += fit_warnings
+            r0 = residual_fn(x0)
+            if state["last_feasible"] is None:
+                raise ValueError(
+                    "the initial parameter guess produces a non-finite simulation; "
+                    "provide an `initial` (or bounds) inside the model's valid region"
+                )
+            sse_initial = _sse(r0)
 
-    if save_fit_csv:
-        _write_fit_csv(save_fit_csv, obs, fit_results)
+            if method == "least_squares":
+                result = optimize.least_squares(
+                    residual_fn, x0, bounds=(lower, upper), max_nfev=max_nfev
+                )
+                x_fit = np.asarray(result.x, dtype=float)
+                nfev = int(result.nfev)
+                converged = bool(result.status > 0)
+                optimizer_status: int | bool = int(result.status)
+                optimizer_message = str(result.message)
+                optimizer_config = {
+                    "max_nfev": max_nfev,
+                    "maxiter": None,
+                    "popsize": None,
+                    "seed": None,
+                }
+                sse_final = float(2.0 * result.cost)
+                at_bounds = _at_bounds_mask(x_fit, lower, upper)
+                std_error, cov_warnings = _least_squares_std_error(
+                    result, n_residuals, n_params, at_bounds
+                )
+                warnings_out += cov_warnings
+            else:  # differential_evolution
+                bounds = list(zip(lower, upper, strict=True))
+                result = optimize.differential_evolution(
+                    lambda x: _sse(residual_fn(x)),
+                    bounds,
+                    maxiter=maxiter_eff,
+                    popsize=popsize,
+                    **_de_rng_kwarg(seed),
+                )
+                x_fit = np.asarray(result.x, dtype=float)
+                nfev = int(result.nfev)
+                converged = bool(result.success)
+                optimizer_status = bool(result.success)
+                optimizer_message = str(result.message)
+                optimizer_config = {
+                    "max_nfev": None,
+                    "maxiter": maxiter_eff,
+                    "popsize": popsize,
+                    "seed": seed,
+                }
+                sse_final = float(result.fun)
+                at_bounds = _at_bounds_mask(x_fit, lower, upper)
+                std_error = None
 
-    if state["penalty_count"]:
-        warnings_out.append(
-            f"{state['penalty_count']} trial simulation(s) produced non-finite "
-            "residuals during the fit and were penalized"
+            fit_params = {display_keys[i]: float(x_fit[i]) for i in range(n_params)}
+            try:
+                fit_results = _run_pysd(runner, messages, params=fit_params)
+            except Exception as exc:
+                raise ValueError("best-fit parameter set could not be simulated") from exc
+            target_metrics = _target_fit_metrics(fit_results, obs, model)
+            fit_series = None
+            if return_fit_series:
+                report_keys = [key for key, _display, _values in obs["targets"]]
+                fit_series, fit_warnings = summarize_run(
+                    fit_results, report_keys, model, DEFAULT_MAX_POINTS
+                )
+                warnings_out += fit_warnings
+
+        if output is not None:
+            _write_fit_csv(output, obs, fit_results)
+
+        if state["penalty_count"]:
+            warnings_out.append(
+                f"{state['penalty_count']} trial simulation(s) produced non-finite "
+                "residuals during the fit and were penalized"
+            )
+        if weights is not None and std_error is not None:
+            warnings_out.append(
+                "std_error is conditioned on the given weights; it is a true standard "
+                "error only when the weights are inverse-sigma (measurement-error) scale"
+            )
+
+        parameters_payload: list[dict[str, Any]] = []
+        for i, name in enumerate(names):
+            if at_bounds[i]:
+                warnings_out.append(f"parameter '{name}' is at a bound")
+            parameters_payload.append({
+                "name": name,
+                "initial": x0_list[i],
+                "fitted": float(x_fit[i]),
+                "std_error": std_error[i] if std_error is not None else None,
+                "bounds": [_bound_json(lower[i]), _bound_json(upper[i])],
+                "at_bound": at_bounds[i],
+            })
+
+        backend = simulation_backend_metadata(model, fit_results)
+        backend["warnings"].extend(draining_stock_warnings(model, fit_results))
+        backend["warnings"].extend(messages)
+        warnings_out.extend(
+            f"Calibration trial: {w}" for w in state["warnings"] if w not in messages
         )
-    if weights is not None and std_error is not None:
-        warnings_out.append(
-            "std_error is conditioned on the given weights; it is a true standard "
-            "error only when the weights are inverse-sigma (measurement-error) scale"
-        )
-
-    parameters_payload: list[dict[str, Any]] = []
-    for i, name in enumerate(names):
-        if at_bounds[i]:
-            warnings_out.append(f"parameter '{name}' converged to a bound")
-        parameters_payload.append({
-            "name": name,
-            "initial": x0_list[i],
-            "fitted": float(x_fit[i]),
-            "std_error": std_error[i] if std_error is not None else None,
-            "bounds": [_bound_json(lower[i]), _bound_json(upper[i])],
-            "at_bound": at_bounds[i],
-        })
-
-    backend = simulation_backend_metadata(model, fit_results)
-    return {
-        "backend": backend,
-        "objective": {
-            "metric": "weighted_sse",
-            "initial": sse_initial,
-            "final": sse_final,
-            "weighted_rmse": math.sqrt(sse_final / n_residuals),
-        },
-        "optimizer": {
-            "method": method,
-            "converged": converged,
-            "status": optimizer_status,
-            "message": optimizer_message,
-            "n_function_evals": nfev,
-            "config": optimizer_config,
-        },
-        "parameters": parameters_payload,
-        "targets": target_displays,
-        "target_metrics": target_metrics,
-        "n_observations": n_residuals,
-        "time_units": specs.time_units,
-        "fit_series": fit_series,
-        "warnings": backend["warnings"] + warnings_out,
-        "csv_path": save_fit_csv,
-    }
+        return {
+            "backend": backend,
+            "objective": {
+                "metric": "weighted_sse",
+                "initial": sse_initial,
+                "final": sse_final,
+                "weighted_rmse": math.sqrt(sse_final / n_residuals),
+            },
+            "optimizer": {
+                "method": method,
+                "converged": converged,
+                "status": optimizer_status,
+                "message": optimizer_message,
+                "n_function_evals": nfev,
+                "config": optimizer_config,
+            },
+            "parameters": parameters_payload,
+            "targets": target_displays,
+            "target_metrics": target_metrics,
+            "n_observations": n_residuals,
+            "time_units": specs.time_units,
+            "fit_series": fit_series,
+            "warnings": backend["warnings"] + warnings_out,
+            "csv_path": str(output.path) if output is not None else None,
+        }

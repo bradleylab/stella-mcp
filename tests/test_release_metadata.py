@@ -14,7 +14,7 @@ import stella_mcp
 from scripts.check_release_metadata import main, validate_release_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_DATE = "2026-12-21"
+RELEASE_DATE = "2026-12-26"
 
 
 def test_release_metadata_sources_agree():
@@ -40,7 +40,10 @@ def test_changelog_links_skip_unpublished_0_13_tag():
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
     assert (
-        "[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...HEAD"
+        "[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...HEAD"
+    ) in changelog
+    assert (
+        "[0.15.0]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...v0.15.0"
     ) in changelog
     assert (
         "[0.14.2]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...v0.14.2"
@@ -84,7 +87,7 @@ def test_distribution_dependency_contract():
         if requirement.marker is not None and requirement.marker.evaluate({"extra": "sim"})
     }
 
-    assert unconditional == {"jsonschema", "mcp"}
+    assert unconditional == {"anyio", "jsonschema", "mcp"}
     assert sim == {"numpy", "pandas", "pysd", "scipy"}
 
     [mcp_requirement] = [

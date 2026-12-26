@@ -328,12 +328,14 @@ def auto_place_module_boxes(
         right = max(b[2] for b in bounds) + padding
         bottom = max(b[3] for b in bounds) + padding
 
-        width = max(min_width, right - left)
-        height = max(min_height, bottom - top)
-        module.width = width
-        module.height = height
-        module.x = left + width / 2
-        module.y = top + height / 2
+        if not only_missing or module.width is None:
+            module.width = max(min_width, right - left)
+        if not only_missing or module.height is None:
+            module.height = max(min_height, bottom - top)
+        if not only_missing or module.x is None:
+            module.x = left + module.width / 2
+        if not only_missing or module.y is None:
+            module.y = top + module.height / 2
 
 
 def _calculate_stock_sizes(self):

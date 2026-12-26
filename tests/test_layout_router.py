@@ -10,6 +10,7 @@ from stella_mcp.layout_router import (
     normalize_route,
     point_at_half_length,
     route_between,
+    score_route,
 )
 from tests.support.layout_fixtures import build_chain, build_fanout
 
@@ -54,6 +55,23 @@ def test_router_avoids_obstacle_with_bounded_bends():
         not segment_intersects_box(start, end, obstacle.as_bounding_box())
         for start, end in zip(route, route[1:], strict=False)
     )
+
+
+def test_score_counts_closed_obstacle_contacts_once_per_box():
+    obstacles = (LayoutBox("block", "stock", 5, 5, 2, 2),)
+
+    for points in (
+        ((0, 4), (10, 4)),
+        ((10, 6), (0, 6)),
+        ((4, 10), (4, 0)),
+        ((6, 0), (6, 10)),
+        ((0, 0), (4, 4)),
+        ((0, 5), (5, 5), (5, 10)),
+    ):
+        assert score_route(points, obstacles, ())[0] == 1, points
+
+    # The diagonal's bounds overlap the obstacle, but the line misses it.
+    assert score_route(((0, 0), (9, 5)), obstacles, ())[0] == 0
 
 
 def test_router_avoids_existing_route_when_a_clean_corridor_exists():
