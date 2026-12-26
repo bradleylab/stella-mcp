@@ -14,7 +14,7 @@ import stella_mcp
 from scripts.check_release_metadata import main, validate_release_metadata
 
 ROOT = Path(__file__).resolve().parents[1]
-RELEASE_DATE = "2026-12-24"
+RELEASE_DATE = "2026-12-26"
 
 
 def test_release_metadata_sources_agree():
