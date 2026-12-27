@@ -249,6 +249,25 @@ def test_only_explicit_replacement_and_nonselecting_export(call, tmp_path, tool,
     assert call("add_aux", name="Other", equation="1").is_error
 
 
+def test_illegal_xml_names_fail_before_edit(call):
+    assert call("create_model", name="A\x0b", model_id="bad").is_error
+    assert call("build_model", name="A\x0b", model_id="bad",
+                stocks=[{"name": "Tank", "initial_value": "0"}]).is_error
+    assert call("add_stock", model_id="a", name="S\x0b", initial_value="0").is_error
+    assert not call("get_model_xml", model_id="a").is_error
+
+
+def test_invalid_xml_cannot_replace_a_model(call, tmp_path):
+    path = tmp_path / "good.stmx"
+    assert not call("save_model", model_id="a", filepath=str(path)).is_error
+    original = path.read_bytes()
+    assert not call("build_model", model_id="bad", name="Bad units",
+                    stocks=[{"name": "Tank", "initial_value": "0", "units": "m\x0b"}]).is_error
+    assert call("get_model_xml", model_id="bad", compat_mode="strict").is_error
+    assert call("save_model", model_id="bad", filepath=str(path), overwrite=True).is_error
+    assert path.read_bytes() == original
+
+
 def test_invalid_response_never_publishes(call, tmp_path, monkeypatch):
     def fail(*args):
         raise ValueError("response mismatch")

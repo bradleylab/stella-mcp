@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field, replace
 from itertools import pairwise
 from typing import Literal
@@ -19,6 +20,16 @@ DEFAULT_VIEW_FONT_POINTS = 9.0
 
 LabelSide = Literal["top", "bottom", "left", "right"]
 PositionSource = Literal["user", "auto"]
+
+
+_INVALID_XML_CHAR = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+
+
+def require_xml_text(text: str) -> str:
+    """XML 1.0 excludes these code points even after escaping."""
+    if invalid := _INVALID_XML_CHAR.search(text):
+        raise ValueError(f"Invalid XML character U+{ord(invalid[0]):04X}")
+    return text
 
 
 def xmile_name(tag: str) -> str | None:
