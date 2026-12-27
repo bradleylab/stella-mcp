@@ -21,6 +21,7 @@ from .simulate import (
     _resolve_key,
     _run_pysd,
     check_time_grid,
+    constant_parameter_value,
     draining_stock_warnings,
     resolve_overrides,
     resolve_report_keys,
@@ -331,18 +332,10 @@ def _range_sensitivity(points: list[dict[str, Any]]) -> float | None:
 def _baseline_param_value(model: StellaModel, key: str | None) -> float | None:
     """The parameter's baseline constant value (its defining equation parsed as
     a float), or None when it is not a simple constant."""
-    if key is None:
-        return None
-    if key in model.auxs:
-        equation = model.auxs[key].equation
-    elif key in model.flows:
-        equation = model.flows[key].equation
-    elif key in model.stocks:
-        equation = model.stocks[key].initial_value
-    else:
-        return None
+    if key not in model.stocks:
+        return constant_parameter_value(model, key)
     try:
-        return float(equation)
+        return float(model.stocks[key].initial_value)
     except (TypeError, ValueError):
         return None
 

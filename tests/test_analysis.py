@@ -20,7 +20,7 @@ from stella_mcp.analysis import (  # noqa: E402
     sensitivity_analysis,
 )
 from stella_mcp.simulate import run_simulation  # noqa: E402
-from stella_mcp.xmile import StellaModel  # noqa: E402
+from stella_mcp.xmile import GraphicalFunction, StellaModel  # noqa: E402
 
 
 def _growth_model() -> StellaModel:
@@ -307,6 +307,18 @@ def _accumulator_model() -> StellaModel:
     model.add_aux("rate", "1")
     model.add_flow("inflow", "rate", to_stock="Accumulator")
     return model
+
+
+def test_sensitivity_does_not_report_lookup_input_as_baseline_rate():
+    model = _accumulator_model()
+    model.auxs["rate"].graphical_function = GraphicalFunction(xpts=[0, 1], ypts=[0, 10])
+    result = sensitivity_analysis(
+        model, parameters=[{"name": "rate", "values": [5, 15]}],
+        output={"variable": "Accumulator", "metric": "final"},
+    )
+    assert result["baseline"]["metric_value"] == pytest.approx(100)
+    assert result["parameters"][0]["range_sensitivity"] == pytest.approx(10)
+    assert result["parameters"][0]["elasticity"] is None
 
 
 def test_sensitivity_linear_slope_and_elasticity():
