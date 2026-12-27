@@ -410,13 +410,23 @@ def _route_has_self_intersection(route: LayoutRoute) -> bool:
             kind = segment_intersection_kind(*first, *second)
             if kind in {SegmentIntersection.CROSS, SegmentIntersection.OVERLAP}:
                 return True
+            # A crossing exactly at an anchor appears as a segment-end touch.
+            # Shared vertices are handled separately as repeated points.
+            if kind is SegmentIntersection.TOUCH and set(first).isdisjoint(second):
+                return True
     return False
 
 
 def _has_repeated_points(route: LayoutRoute) -> bool:
-    return any(
-        first == second for first, second in zip(route.points, route.points[1:], strict=False)
-    )
+    points = route.points
+    if (
+        len(points) > 2
+        and points[0] == points[-1]
+        and len(route.endpoints) == 2
+        and route.endpoints[0] == route.endpoints[1]
+    ):
+        points = points[:-1]  # The closing point of an intentional self-loop.
+    return len(set(points)) != len(points)
 
 
 def _has_redundant_points(route: LayoutRoute) -> bool:

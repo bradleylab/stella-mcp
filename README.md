@@ -40,7 +40,7 @@ pip install -e .
 ### Requirements
 
 - Python 3.10+
-- `mcp>=2.2.0,<3`
+- `mcp>=2.2.0,<3`, `jsonschema>=4.20` and `anyio>=4` (installed automatically)
 
 ### Upgrading an existing installation
 
@@ -58,6 +58,33 @@ client uses, then restart the client.
   made with `uv tool install`, run `uv tool upgrade stella-mcp`.
 - **Locked checkout:** After updating the checkout, run `uv sync --locked`.
   Include `--extra sim` or `--extra dev` for each extra you use.
+
+### Migrating from 0.14.2 to 0.15
+
+- **Use a new path by default.** `save_model`, `render_diagram`, `save_as_template`
+  and the optional CSV outputs of all four analysis tools refuse to replace
+  existing files. Check the full destination, including the default `.stmx` or
+  `.svg` extension. Set `"overwrite": true` only when the user confirms
+  replacement. Never retry automatically. On 0.14.2, `save_model` rejects
+  this flag and otherwise replaces files, so use a fresh path on that version.
+  A successful write reports each final path and whether it was created or
+  replaced. A template's model and metadata are one output set. If recovery
+  fails, preserve the files and follow the error message before trying again.
+  Use a writable filesystem with hard links for new files and template
+  transactions. New files are private by default on POSIX. Replacement
+  preserves ordinary permission bits when owner and group match; review
+  sharing settings and ACLs before replacing a shared file.
+- **Target edits explicitly.** If B is current, inspecting, rendering, exporting
+  or simulating A leaves B current. Pass `"model_id": "A"` on the edit itself.
+  Deleting B leaves no current model. Opening or creating a model still selects it.
+- **Resolve naming conflicts.** New names must be distinct across variables and
+  named lookups. Case, spaces, newlines and repeated underscores can make two
+  spellings equivalent. For separate imported declarations, use the exact name
+  to rename one, check its references and validate again. If the import says a
+  declaration could not be retained, correct the original file and reimport.
+- **Repair invalid time settings.** A permissive import can show a fallback
+  start, stop or time step. Correct each flagged field with `set_sim_specs`
+  before simulating or saving.
 
 ## Configuration
 
@@ -133,13 +160,70 @@ For a new model:
 3. Fix validation errors with `update_*`, `rename_variable`, or `delete_variable`.
 4. Extend incrementally with `add_variables` (batch) or the single-add tools.
 5. `simulate` to sanity-check behavior (requires the `sim` extra).
-6. Save with `save_model`.
+6. Save to a fresh path with `save_model`, then reopen with a new `model_id`.
 
 For imported models:
 
 1. `read_model` with `compat_mode="permissive"` to inspect warnings.
 2. Run `inspect_model` to understand model structure.
 3. Use `compat_mode="strict"` before final save when round-trip fidelity matters.
+
+### Modern stdio: create, save and reopen
+
+Send these tool calls in order. Replace `$workspace` with the ID returned by
+the first call. Choose a new path on the **server** for both file calls.
+The example needs only the core installation.
+
+```json
+[
+  {"name":"create_workspace","arguments":{}},
+  {"name":"build_model","arguments":{"workspace_id":"$workspace","model_id":"tank","name":"Tank","stocks":[{"name":"Water","initial_value":10}],"flows":[{"name":"inlet","equation":1,"to_stock":"Water"}]}},
+  {"name":"validate_model","arguments":{"workspace_id":"$workspace","model_id":"tank"}},
+  {"name":"save_model","arguments":{"workspace_id":"$workspace","model_id":"tank","filepath":"./tank.stmx"}},
+  {"name":"read_model","arguments":{"workspace_id":"$workspace","model_id":"copy","filepath":"./tank.stmx","compat_mode":"strict"}},
+  {"name":"inspect_model","arguments":{"workspace_id":"$workspace","model_id":"copy"}}
+]
+```
+
+A completed check can return `passed: false`; read its issues before saving.
+An execution error instead sets `isError`. In a calibration result, check
+`optimizer.converged` before interpreting the parameters.
+
+### Legacy stdio (2025-11-25)
+
+Legacy clients can omit the workspace creation and all `workspace_id` fields.
+For example, after reopening the copy:
+
+```json
+{"name":"inspect_model","arguments":{"model_id":"copy"}}
+```
+
+The individual calls below use that shorthand. With modern clients include
+the returned workspace ID on every stateful call.
+
+### Work limits and cancellation
+
+Each stdio process runs up to two expensive requests at once and admits
+eight more while they wait. Requests within a workspace run in order.
+If the queue is full, finish or cancel existing jobs before retrying.
+Workspace creation and revocation do not wait for a worker. The optional
+`ttl_seconds` is a fixed lifetime measured from creation, not an idle timer.
+Omit it for no automatic expiry.
+
+Cancellation, expiry or revocation before the commit decision discards
+staged files. Work already in a backend can take time to stop and still
+occupies a slot. After that decision the write finishes or recovers; if
+disconnected, check the output path before retrying.
+
+Split larger jobs when upgrading. No results are silently truncated to fit
+these limits:
+
+- At most 1,000,000 simulation time intervals, 200 comparison cases and
+  2,000 sweep runs (default `max_runs`: 200).
+- Calibration: `max_nfev` ≤ 10,000, `maxiter` ≤ 1,000 and `popsize` ≤ 100.
+  The differential evolution budget is at most 100,000 evaluations:
+  `(maxiter + 1) × max(5, popsize × parameter count)`. Polishing,
+  finite differences and initial/final checks can add backend calls.
 
 ## Available Tools
 
@@ -198,13 +282,13 @@ Notes:
   optional.
 - Tools accept optional `model_id` so one workspace can manage multiple models safely.
 - `create_model` and `read_model` set the workspace's current `model_id` and return it.
-- Inspection tools leave the current model unchanged. Simulations and analyses
-  can still select a model. Pass `model_id` explicitly when editing across models.
+- Inspections, previews, saves, resource reads and analyses leave the current
+  model unchanged. Pass `model_id` explicitly when editing across models.
 - Omit unused optional inputs such as `model_id`, `stocks`, `flows` and Boolean
   flags. Sending `null` for these fields returns an input error.
 - Use JSON booleans for flags such as `force` and `overwrite`, not strings.
-  `save_model` replaces an existing file at the specified path. Choose a new
-  path to keep the original. The `overwrite` flag applies to `save_as_template` only.
+  Output paths must be regular files, not symlinks. A calibration fit CSV
+  cannot replace its observation file, even through another name.
 - When adding or updating a flow or auxiliary, supply `graphical_function`
   with `ypts` and exactly one non-null domain (`xscale` or `xpts`). You can
   pass a lookup from `list_variables` directly back to `update_flow` or
@@ -511,14 +595,16 @@ The `render_diagram` tool renders the model as an SVG stock-and-flow diagram
 (clouds mark sources/sinks), and dependency connectors as routed polylines. The SVG is
 returned inline so an agent can inspect the layout, and optionally written
 to a file you can open in any browser. It runs auto-layout first by default,
-so a freshly built model renders without manual positioning.
+so a freshly built model renders without manual positioning. Set
+`include_image: true` to add an `image/svg+xml` block for clients that
+display SVG. Text and the structured `svg` string remain available either way.
 
 ```json
 {"name":"render_diagram","arguments":{"model_id":"sir_baseline","filepath":"./sir.svg"}}
 ```
 
-The diagram below is the built-in `sir` template rendered by `render_diagram`
-(no manual positioning):
+The diagram below comes from `render_diagram` using the built-in `sir`
+template's saved positions:
 
 ![SIR model rendered by render_diagram](docs/images/sir.svg)
 
@@ -623,10 +709,12 @@ responds. Also requires the `sim` extra.
 {"name":"sensitivity_analysis","arguments":{"model_id":"pop_v1","parameters":[{"name":"growth_rate","start":0.02,"stop":0.08,"steps":7}],"output":{"variable":"Population","metric":"final"}}}
 ```
 
-For each parameter it returns the metric at every swept value, a
-`range_sensitivity` (the metric's average slope across the swept range), and a
-baseline-normalized `elasticity` (≈ Δoutput% / Δparam%) so parameters can be
-ranked by influence. Notes:
+For each parameter it returns the metric at every swept value, the
+`range_sensitivity` (the slope between the lowest and highest parameter
+values with a defined metric), and
+`elasticity` (that slope multiplied by the baseline parameter and divided by
+the baseline output metric). This is a comparison across the sweep, not a
+local derivative. Notes:
 
 - **One-at-a-time only.** `mode` accepts `"oat"`; full-factorial (`grid`) and
   Monte-Carlo sampling are reserved for a future release.
@@ -692,13 +780,18 @@ metrics for each target, optimizer status/configuration, and warnings. Notes:
 
 ## MCP Resources & Prompts
 
+If `get_model_xml` truncates the preview, a `resource_uri` is provided for
+matching default exports without compatibility warnings. Read it before
+editing; a changed export requires a fresh preview. With custom layout
+options or warnings, use `save_model` with the same options and a fresh path.
+
 Beyond tools, the server exposes MCP-native affordances:
 
 - **Tool annotations.** Every tool carries hints (`readOnlyHint`,
   `destructiveHint`, `idempotentHint`) so clients can manage permissions and
   parallelize read-only calls. Inspection tools (`inspect_model`,
-  `validate_model`, `list_*`, `get_model_xml`) are read-only. Deletion tools,
-  `save_model`, and `save_as_template` are marked destructive.
+  `validate_model`, `list_*`, `get_model_xml`) are read-only. Deletion tools
+  and all seven tools that can write files are marked destructive.
 - **Resources.** Templates and workspace models are readable as resources:
   - `stella://templates/{name}` — a built-in or user template's `.stmx`
   - `stella://workspaces/{workspace_id}/models/{model_id}` — an explicit
@@ -753,9 +846,9 @@ The `validate_model` tool checks for:
   Editing supported variables does not guarantee references inside preserved-only
   fragments are updated.
 - `strict` import/export rejects standalone lookup tables, arrays, compositional
-  module instances, additional top-level models, ambiguous case variants and
-  confirmed Stella/XMILE reserved identifiers.
-  Arrays and nested models are not implemented features in 0.14.
+  module instances, additional top-level models, conveyors, queues, instantaneous
+  flows, ambiguous identifiers and confirmed Stella/XMILE reserved identifiers.
+  Preserving XML for unsupported features does not enable their simulation.
 - Reserved names such as `beta` and `gamma` are preserved with warnings in
   permissive mode and rejected in strict mode. The built-in SIR template uses
   `transmission_rate` and `recovery_rate` so Stella does not rename them on save.
@@ -796,6 +889,12 @@ Run it from a source checkout with:
 uv sync --locked --extra dev --extra sim
 uv run python -m pytest
 ```
+
+The installed-package checks exercise wheel and source installs with and
+without `[sim]` on Linux. On macOS and Windows, the installed-wheel checks
+cover stdio, competing writes and interrupted template recovery. The protocol
+cases use MCP 2026-07-28 with explicit workspaces and 2025-11-25 with a
+legacy default. These checks do not run the Stella desktop application.
 
 Pinned Stella-saved and external XMILE fixtures live under `tests/fixtures/` and
 run offline in CI. Generated reports, local planning files, and manual review

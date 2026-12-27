@@ -207,6 +207,8 @@ class TestRoundTrip:
                 encoding="utf-8",
             )
             model = parse_stmx(str(filepath))
+            assert model.invalid_settings == {"dt"}
+            model.set_sim_specs(dt=0.25)
             xml = model.to_xml(auto_layout=False)
             assert 'angle="42.0"' in xml
 

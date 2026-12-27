@@ -170,23 +170,33 @@ def _axis_segment_crosses_interior(start: Point, end: Point, box: LayoutBox) -> 
     return segment_intersects_box(start, end, box.as_bounding_box())
 
 
+def _route_hits_obstacle(segments: tuple[tuple[Point, Point], ...], box: LayoutBox) -> bool:
+    left, right = sorted((box.left, box.right))
+    top, bottom = sorted((box.top, box.bottom))
+    for start, end in segments:
+        # Only skip strictly separated segments: touching a boundary counts.
+        if (
+            (start[0] < left and end[0] < left)
+            or (start[0] > right and end[0] > right)
+            or (start[1] < top and end[1] < top)
+            or (start[1] > bottom and end[1] > bottom)
+        ):
+            continue
+        if segment_intersects_box(start, end, box.as_bounding_box()):
+            return True
+    return False
+
+
 def score_route(
     points: tuple[Point, ...],
     obstacles: tuple[LayoutBox, ...],
     existing_routes: tuple[tuple[Point, ...], ...],
 ) -> tuple[int, int, float, int, tuple[Point, ...]]:
     segments = route_segments(points)
-    obstacle_boxes = tuple(obstacle.as_bounding_box() for obstacle in obstacles)
     existing_segments = tuple(
         segment for existing in existing_routes for segment in route_segments(existing)
     )
-    hard = sum(
-        any(
-            segment_intersects_box(start, end, obstacle_box)
-            for start, end in segments
-        )
-        for obstacle_box in obstacle_boxes
-    )
+    hard = sum(_route_hits_obstacle(segments, obstacle) for obstacle in obstacles)
     crossings = 0
     for start, end in segments:
         for other_start, other_end in existing_segments:

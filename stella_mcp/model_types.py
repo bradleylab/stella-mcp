@@ -52,14 +52,15 @@ class Stock:
     y: float | None = None
     position_source: PositionSource = "auto"
     label_side: LabelSide | None = None
-    width: int = 45
-    height: int = 35
+    width: float = 45
+    height: float = 35
     size_locked: bool = False
     extra_attrs: dict[str, str] = field(default_factory=dict)
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
     # None means an explicit local setting, otherwise record the inherited value.
     inherited_non_negative: bool | None = None
+    view_extra_children_xml: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -91,7 +92,8 @@ class GraphicalFunction:
     def validate(self) -> None:
         """Validate a lookup with one unambiguous domain (XMILE §4.1.3)."""
         if self.name is not None and (
-            not isinstance(self.name, str) or not self.name.strip()
+            not isinstance(self.name, str)
+            or not self.name.strip()
             or any(c < " " or "\ud800" <= c <= "\udfff" or c in "\ufffe\uffff" for c in self.name)
         ):
             raise ValueError("graphical_function name must be a non-empty single-line XML string")
@@ -122,8 +124,10 @@ class GraphicalFunction:
 
     @staticmethod
     def validate_scale(name: str, scale: tuple[float, float]) -> None:
-        if not isinstance(scale, (list, tuple)) or len(scale) != 2 or not all(
-            _finite_number(v) for v in scale
+        if (
+            not isinstance(scale, (list, tuple))
+            or len(scale) != 2
+            or not all(_finite_number(v) for v in scale)
         ):
             raise ValueError(f"{name} requires two finite numbers")
         if float(scale[0]) >= float(scale[1]):
@@ -152,6 +156,8 @@ class Flow:
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
     view_extra_children_xml: list[str] = field(default_factory=list)
     inherited_non_negative: bool | None = None
+    # Conveyor outflows may be implicit; never turn them into zero-rate equations.
+    implicit_equation: bool = False
 
 
 @dataclass
@@ -169,6 +175,7 @@ class Aux:
     extra_attrs: dict[str, str] = field(default_factory=dict)
     extra_children_xml: list[str] = field(default_factory=list)
     view_extra_attrs: dict[str, str] = field(default_factory=dict)
+    view_extra_children_xml: list[str] = field(default_factory=list)
 
 
 @dataclass

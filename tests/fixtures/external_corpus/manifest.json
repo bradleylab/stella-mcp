@@ -97,7 +97,7 @@
         "permissive_import": "preserved_only",
         "permissive_roundtrip": "preserved_only",
         "simulation": "unsupported",
-        "findings": ["xmile.arrays"]
+        "findings": ["xmile.arrays", "xmile.instantaneous_flows"]
       }
     },
     {
@@ -115,7 +115,7 @@
         "permissive_import": "preserved_only",
         "permissive_roundtrip": "preserved_only",
         "simulation": "unsupported",
-        "findings": ["xmile.arrays"]
+        "findings": ["xmile.arrays", "xmile.instantaneous_flows"]
       }
     },
     {

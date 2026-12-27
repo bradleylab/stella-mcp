@@ -55,7 +55,7 @@ def validate_wheel(wheel: Path, root: Path = ROOT) -> tuple[str, int]:
         for requirement in requirements
         if requirement.marker is not None and requirement.marker.evaluate({"extra": "sim"})
     }
-    expected_core = {"jsonschema", "mcp"}
+    expected_core = {"anyio", "jsonschema", "mcp"}
     if unconditional != expected_core:
         raise WheelValidationError(
             f"core wheel dependencies must be {sorted(expected_core)}; "

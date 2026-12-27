@@ -8,6 +8,30 @@ permissions:
   contents: read
 
 jobs:
+  file-safety:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.12"
+      - name: Exercise installed wheel with simulation and competing writes
+        shell: bash
+        run: |
+          uv build --wheel
+          uv venv .package-venv --python 3.12
+          target=.package-venv/bin/python
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            target=.package-venv/Scripts/python.exe
+          fi
+          wheel=(dist/*.whl)
+          uv pip install --python "$target" "${wheel[0]}[sim]" pytest
+          "$target" -I scripts/check_installed_mcp.py --python "$target" --expected-version "$(uv version --short)" --profile sim --regression
+
   test:
     runs-on: ubuntu-latest
     strategy:
@@ -72,7 +96,7 @@ jobs:
           uv run --locked --with "mcp==$MCP_FLOOR" --extra dev python -m pytest
 
   package:
-    needs: [test, test-sim, test-mcp-floor]
+    needs: [test, test-sim, test-mcp-floor, file-safety]
     uses: ./.github/workflows/release-build.yml
     with:
       ref: ${{ github.sha }}

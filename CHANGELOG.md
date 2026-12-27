@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-26
+
+### Migration
+
+- File outputs are create-only by default. Confirm the destination before
+  passing `overwrite: true`. This applies to models, diagrams, templates
+  and all four optional CSV outputs. Template pairs recover on restart.
+- Inspecting, exporting or analyzing a named model no longer selects it.
+  Deleting the current model leaves no selection. Pass the ID on edits.
+- New declarations reject ambiguous names. Imported conflicts must be
+  resolved before strict export or simulation. See the README for repair guidance.
+
+### Changed
+
+- Preserve authored geometry, stock dimensions and flow attachments in
+  saved files, template previews and SVG. Rendered images are opt-in.
+- Return validated analysis results, output paths, actionable text warnings
+  and versioned resources for long XML previews.
+- Bound numerical requests and queued work. Expensive operations run off
+  the request loop, with cancellation and fixed workspace expiry checked
+  before committing. See the README for limits and migration examples.
+
 ## [0.14.2] - 2026-12-21
 
 **Rerun affected analyses from original models.** Check graphical functions,
@@ -489,7 +511,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...HEAD
+[0.15.0]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...v0.14.1
 [0.14.0]: https://github.com/bradleylab/stella-mcp/compare/v0.12.0...v0.14.0

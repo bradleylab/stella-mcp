@@ -61,6 +61,14 @@ def test_compatibility_corpus_round_trip(case, tmp_path):
         for fragment in expected_warnings:
             assert fragment in warning_text
 
+    if case["file"] == "malformed_permissive.stmx":
+        # The fixture declares a zero reciprocal: inspect the fallback but
+        # explicitly repair the step before saving it as an authored value.
+        assert model.invalid_settings == {"dt"} and model.sim_specs.dt == 0.25
+        with pytest.raises(ValueError, match="set_sim_specs.*dt"):
+            model.to_xml(auto_layout=False, compat_mode="permissive")
+        model.set_sim_specs(dt=0.25)
+
     xml = model.to_xml(auto_layout=False, compat_mode="permissive")
 
     for marker in case.get("preserve_markers", []):

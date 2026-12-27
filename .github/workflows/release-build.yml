@@ -54,11 +54,19 @@ jobs:
           uv run python scripts/check_built_sdist.py dist/*.tar.gz
       - name: Validate installed MCP package
         run: |
-          uv venv .package-venv
-          uv pip install --python .package-venv/bin/python dist/*.whl
-          .package-venv/bin/python -c "import stella_mcp.server"
-          uv run python scripts/check_installed_mcp.py \
-            --python .package-venv/bin/python
+          for archive in dist/*.whl dist/*.tar.gz; do
+            for profile in core sim; do
+              target=".package-${archive##*.}-$profile"
+              uv venv "$target"
+              extra=""
+              if [[ "$profile" == sim ]]; then
+                extra="[sim]"
+              fi
+              uv pip install --python "$target/bin/python" "$archive$extra" pytest
+              uv run --locked python scripts/check_installed_mcp.py \
+                --python "$target/bin/python" --profile "$profile" --regression
+            done
+          done
       - name: Create artifact manifest
         id: manifest
         run: |

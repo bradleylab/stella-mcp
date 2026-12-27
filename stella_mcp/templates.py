@@ -1,15 +1,21 @@
 """Template management for Stella model starters."""
 
+import copy
 import json
 import os
 import re
+import uuid
 import xml.etree.ElementTree as ET
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from .publication import Output, defer_publication
+from .template_recovery import publish_template, template_guard, user_template_paths
 from .xmile import StellaModel, parse_stmx
 
 _XMILE_NS = "http://docs.oasis-open.org/xmile/ns/XMILE/v1.0"
@@ -194,9 +200,11 @@ def _template_updated_at(path: Path) -> str:
     return modified.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _build_template_info(path: Path, source: str, metadata: dict[str, Any]) -> TemplateInfo:
+def _build_template_info(
+    path: Path, source: str, metadata: dict[str, Any], *, staged: Path | None = None
+) -> TemplateInfo:
     canonical_name = _canonical_template_name(path.stem)
-    shape = _template_shape(path)
+    shape = _template_shape(staged or path)
     title_raw = metadata.get("title")
     title = str(title_raw).strip() if isinstance(title_raw, str) else ""
     if not title:
@@ -217,20 +225,32 @@ def _build_template_info(path: Path, source: str, metadata: dict[str, Any]) -> T
         flows=shape["flows"],
         auxiliaries=shape["auxiliaries"],
         modules=shape["modules"],
-        updated_at=_template_updated_at(path),
+        updated_at=_template_updated_at(staged or path),
     )
 
 
-def _collect_templates(directory: Path, source: str) -> dict[str, TemplateInfo]:
-    templates: dict[str, TemplateInfo] = {}
-    builtin_meta = _builtin_metadata() if source == "builtin" else {}
-    for path in _iter_template_files(directory):
-        canonical_name = _canonical_template_name(path.stem)
-        metadata = builtin_meta.get(canonical_name, {})
-        if source == "user":
-            metadata = _read_json(_metadata_sidecar_path(path))
-        templates[canonical_name] = _build_template_info(path, source=source, metadata=metadata)
-    return templates
+def _in_builtin_dir(directory: Path) -> bool:
+    return directory.resolve().is_relative_to(builtin_template_dir().resolve())
+
+
+def _paths(source: str) -> list[Path]:
+    if source == "builtin":
+        return _iter_template_files(builtin_template_dir())
+    directory = user_template_dir()
+    return [] if _in_builtin_dir(directory) else user_template_paths(directory)
+
+
+@contextmanager
+def _read_template(path: Path, source: str) -> Iterator[TemplateInfo | None]:
+    if source == "builtin":
+        metadata = _builtin_metadata().get(_canonical_template_name(path.stem), {})
+        yield _build_template_info(path, source, metadata)
+        return
+    with template_guard(path, reading=True):
+        if path.is_file():
+            yield _build_template_info(path, source, _read_json(_metadata_sidecar_path(path)))
+        else:
+            yield None  # Recovery can remove an interrupted first save.
 
 
 def list_templates(
@@ -244,14 +264,12 @@ def list_templates(
         raise ValueError("source must be one of: builtin, user")
 
     combined: dict[str, TemplateInfo] = {}
-    if source_filter in (None, "builtin"):
-        combined = _collect_templates(builtin_template_dir(), "builtin")
-    if source_filter in (None, "user"):
-        user_templates = _collect_templates(user_template_dir(), "user")
-        if source_filter is None:
-            combined.update(user_templates)
-        else:
-            combined = user_templates
+    for kind in ("builtin", "user"):
+        if source_filter in (None, kind):
+            for path in _paths(kind):
+                with _read_template(path, kind) as info:
+                    if info:
+                        combined[info.name] = info
 
     filtered = [combined[name] for name in sorted(combined)]
 
@@ -272,13 +290,34 @@ def list_templates(
     return filtered
 
 
+@contextmanager
+def _by_name(template_name: str) -> Iterator[TemplateInfo]:
+    target = _canonical_template_name(template_name)
+    for kind in ("user", "builtin"):
+        for path in reversed(_paths(kind)):
+            if _canonical_template_name(path.stem) == target:
+                with _read_template(path, kind) as info:
+                    if info:
+                        yield info
+                        return
+    raise FileNotFoundError(f"Template '{template_name}' not found")
+
+
 def resolve_template(template_name: str) -> TemplateInfo:
     """Find a template by name."""
-    target = _canonical_template_name(template_name)
-    by_name = {info.name: info for info in list_templates()}
-    if target not in by_name:
-        raise FileNotFoundError(f"Template '{template_name}' not found")
-    return by_name[target]
+    with _by_name(template_name) as info:
+        return info
+
+
+def read_template_xml(template_name: str) -> str:
+    """Read the raw template resource while holding its publication lock."""
+    try:
+        with _by_name(template_name) as info:
+            if info.name == template_name:
+                return info.path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        pass
+    raise ValueError(f"Unknown template resource '{template_name}'")
 
 
 def get_template_info(template_name: str) -> TemplateInfo:
@@ -288,8 +327,10 @@ def get_template_info(template_name: str) -> TemplateInfo:
 
 def load_template_model(template_name: str) -> tuple[TemplateInfo, StellaModel]:
     """Load a template by name into a StellaModel."""
-    info = resolve_template(template_name)
-    return info, parse_stmx(str(info.path))
+    with _by_name(template_name) as info:
+        model = parse_stmx(str(info.path))
+    model.uuid = str(uuid.uuid4())
+    return info, model
 
 
 def save_user_template(
@@ -299,19 +340,28 @@ def save_user_template(
     description: str = "",
     tags: list[str] | None = None,
 ) -> TemplateInfo:
-    """Save a model as a user-defined template."""
+    """Save a user template without changing the caller's model."""
     if not isinstance(overwrite, bool):
         raise ValueError("overwrite must be a boolean")
+    return _save_template_snapshot(
+        template_name, copy.deepcopy(model), overwrite, description, tags
+    )
+
+
+def _save_template_snapshot(
+    template_name: str,
+    model: StellaModel,
+    overwrite: bool,
+    description: str,
+    tags: list[str] | None,
+) -> TemplateInfo:
+    """Export an owned snapshot, leaving export warnings available to the tool."""
     canonical_name = _canonical_template_name(template_name)
     directory = user_template_dir()
+    if _in_builtin_dir(directory):
+        raise ValueError(f"Cannot modify built-in templates at {directory.resolve()}")
     directory.mkdir(parents=True, exist_ok=True)
     target_path = directory / f"{canonical_name}.stmx"
-
-    if target_path.exists() and not overwrite:
-        raise ValueError(f"Template '{canonical_name}' already exists. Set overwrite=true to replace it.")
-
-    # Keep the authored layout when saving a Stella-compatible template.
-    target_path.write_text(model.to_xml(auto_layout=False, for_stella=True), encoding="utf-8")
 
     metadata_payload: dict[str, Any] = {"title": model.name}
     clean_description = description.strip()
@@ -320,10 +370,23 @@ def save_user_template(
     clean_tags = list(_normalize_tags(tags))
     if clean_tags:
         metadata_payload["tags"] = clean_tags
-    metadata_path = _metadata_sidecar_path(target_path)
-    metadata_path.write_text(
-        json.dumps(metadata_payload, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    with ExitStack() as cleanup:
+        with template_guard(directory.resolve(strict=True) / target_path.name):
+            output = Output(target_path, overwrite)
+            cleanup.callback(output.cleanup)
+            metadata = Output(_metadata_sidecar_path(target_path), overwrite)
+            cleanup.callback(metadata.cleanup)
 
-    return get_template_info(canonical_name)
+        needs_layout = any(
+            element.x is None or element.y is None
+            for registry in (model.stocks, model.flows, model.auxs)
+            for element in registry.values()
+        )
+        with output.open_text() as stream:
+            stream.write(model.to_xml(auto_layout=needs_layout, for_stella=True))
+        with metadata.open_text() as stream:
+            stream.write(json.dumps(metadata_payload, indent=2, sort_keys=True) + "\n")
+        info = _build_template_info(output.path, "user", metadata_payload, staged=output.stage)
+        defer_publication([metadata, output], lambda: publish_template(metadata, output))
+        cleanup.pop_all()  # Publication now owns both stages, including on cancellation.
+        return info

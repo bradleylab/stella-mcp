@@ -2,12 +2,14 @@
 
 import math
 
+import pytest
+
 from stella_mcp import layout_pipeline
 from stella_mcp.layout_quality import (
     ROUTE_BEND_CAP,
     ROUTE_LENGTH_MANHATTAN_MULTIPLIER,
 )
-from stella_mcp.xmile import StellaModel
+from stella_mcp.xmile import StellaModel, parse_stmx
 from tests.support.layout_fixtures import (
     build_chain,
     build_dense_planar,
@@ -146,6 +148,45 @@ def test_mixed_pins_are_preserved_exactly():
     assert model.stocks["pinned_destination"].x == 620.5
     assert model.stocks["pinned_destination"].y == 280.25
     assert result.metrics.pinned_position_movements == ()
+
+
+def test_export_and_reopen_preserves_origin_pin_locked_angle_and_waypoints(tmp_path):
+    model = StellaModel("Authored geometry")
+    model.add_stock("source", "100", x=0, y=0)
+    model.add_aux("target", "source", x=300, y=160)
+    connector = model.add_connector("source", "target")
+    points = [(22.5, 0), (120.25, 60), (282, 160)]
+    model.set_connector_routing(connector.uid, angle=-20, points=points)
+    model.create_module("Core", members=["source", "target"])
+    model.set_module_view("Core", x=150, y=80, width=480, height=360)
+    saved = tmp_path / "authored.stmx"
+
+    saved.write_text(model.to_xml(resolve_layout_violations=True), encoding="utf-8")
+    reopened = parse_stmx(str(saved))
+
+    assert (reopened.stocks["source"].x, reopened.stocks["source"].y) == (0, 0)
+    (route,) = reopened.connectors
+    assert route.angle_locked and route.angle == -20
+    assert route.points_locked and route.points == points
+    frame = reopened.modules["Core"]
+    assert (frame.x, frame.y, frame.width, frame.height) == (150, 80, 480, 360)
+
+
+def test_module_frames_only_fill_missing_geometry_when_members_are_unpinned():
+    model = StellaModel("Module frames")
+    model.add_stock("source", "100")
+    model.create_module("Fixed", members=["source"])
+    frame = model.set_module_view("Fixed", x=150, y=180, width=480, height=360)
+    partial = model.create_module("Partial", members=["source"])
+    partial.x, partial.width = 0, 400
+    generated = model.create_module("Generated", members=["source"])
+
+    model._auto_layout()
+
+    assert (frame.x, frame.y, frame.width, frame.height) == (150, 180, 480, 360)
+    assert (partial.x, partial.width) == (0, 400)
+    assert partial.y is not None and partial.height is not None
+    assert None not in (generated.x, generated.y, generated.width, generated.height)
 
 
 def test_special_flow_forms_receive_normalized_routes():
@@ -295,6 +336,55 @@ def test_locked_route_conflict_is_reported_without_rewriting_the_route():
     assert tuple(connector.points) == original_route
     assert result.metrics.connector_glyph_crossings == ((str(connector.uid), "blocker"),)
     assert "layout.locked_route_conflict" in {warning.code for warning in result.warnings}
+
+
+@pytest.mark.parametrize(
+    "interior",
+    [
+        [(300, 200), (300, 200)],
+        [(300, 200), (260, 120), (340, 120), (300, 200)],
+    ],
+)
+def test_repeated_locked_waypoints_are_conflicts(interior):
+    model = StellaModel("Repeated point")
+    model.add_aux("a", "1", x=100, y=200)
+    model.add_aux("b", "a", x=500, y=200)
+    connector = model.add_connector("a", "b")
+    points = [(118, 200), *interior, (482, 200)]
+    model.set_connector_routing(connector.uid, points=points)
+
+    result = model._auto_layout()
+
+    key = f"connector:{connector.uid}"
+    assert connector.points == points
+    assert result.metrics.repeated_route_points == (key,)
+    assert any(
+        warning.code == "layout.locked_route_conflict" and warning.elements == (key,)
+        for warning in result.warnings
+    )
+
+
+def test_crossing_at_a_collinear_anchor_reports_both_locked_routes():
+    model = StellaModel("Crossing at midpoint")
+    model.add_aux("a", "1", x=100, y=200)
+    model.add_aux("b", "a", x=500, y=200)
+    model.add_aux("c", "1", x=300, y=100)
+    model.add_aux("d", "c", x=300, y=300)
+    horizontal = model.add_connector("a", "b")
+    vertical = model.add_connector("c", "d")
+    model.set_connector_routing(horizontal.uid, points=[(118, 200), (300, 200), (482, 200)])
+    model.set_connector_routing(vertical.uid, points=[(300, 118), (300, 282)])
+
+    result = model._auto_layout()
+
+    crossing = str(horizontal.uid), str(vertical.uid)
+    assert result.metrics.connector_connector_crossings == (crossing,)
+    conflicts = {warning.code: warning.elements for warning in result.warnings}
+    assert conflicts["layout.locked_route_conflict"] == (
+        f"connector:{horizontal.uid}",
+        f"connector:{vertical.uid}",
+    )
+    assert "layout.unavoidable_crossing" in conflicts
 
 
 def test_overlapping_pinned_glyphs_emit_pinned_conflict():

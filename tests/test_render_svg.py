@@ -1,9 +1,11 @@
 """Tests for SVG diagram rendering."""
 
+import asyncio
 import xml.etree.ElementTree as ET
 
 import pytest
 
+from stella_mcp import server
 from stella_mcp.render_svg import render_model_svg
 from stella_mcp.xmile import StellaModel
 
@@ -80,6 +82,97 @@ def test_render_uses_double_flow_pipe_with_distinct_arrowheads():
     assert all(connector.get("marker-end") == "url(#connector-arrow)" for connector in connectors)
     assert next(iter(markers["flow-arrow"])).get("fill") == "#000"
     assert next(iter(markers["connector-arrow"])).get("fill") == "#FF007F"
+
+
+def _point(pair: str) -> tuple[float, float]:
+    x, y = pair.lstrip("ML").split(",")
+    return float(x), float(y)
+
+
+@pytest.mark.parametrize("cloud", [False, True])
+def test_pipe_arrow_is_visible_between_valve_and_destination(cloud: bool) -> None:
+    if cloud:
+        model = StellaModel("Short pipe")
+        model.add_flow("leak", "1")
+        model._auto_layout()
+    else:
+        model = _positioned_model()
+    root = ET.fromstring(render_model_svg(model))
+    [inner] = root.findall("*[@class='flow-pipe-inner']")
+    [valve] = root.findall("*[@class='flow-valve']")
+    valve_right = _point(valve.attrib["d"].split()[1])[0]
+    if cloud:
+        _, sink = root.findall("*[@class='cloud']")
+        sink_left = _point(sink.attrib["d"].split()[0])[0]
+    else:
+        sink_left = max(float(s.attrib["x"]) for s in root.findall("*[@class='stock']"))
+
+    # Transform the marker triangle onto the horizontal pipe. Both the valve
+    # and destination are painted after the marker and can hide it.
+    marker_id = inner.attrib["marker-end"].removeprefix("url(#").removesuffix(")")
+    [marker] = root.findall(f".//*[@id='{marker_id}']")
+    [triangle] = marker
+    base, tip, _, _ = triangle.attrib["d"].split()
+    units = 1 if marker.get("markerUnits") == "userSpaceOnUse" else 2  # inner stroke width
+    scale = units * float(marker.attrib["markerWidth"]) / float(marker.attrib["viewBox"].split()[2])
+    origin = _point(inner.attrib["points"].split()[-1])[0] - scale * float(marker.attrib["refX"])
+    assert valve_right < origin + scale * _point(base)[0]
+    assert origin + scale * _point(tip)[0] < sink_left
+
+
+@pytest.mark.parametrize("auto_layout", [False, True])
+def test_sir_tool_renders_loaded_stock_edges_and_centered_pipes(
+    tmp_path, monkeypatch, auto_layout: bool
+) -> None:
+    monkeypatch.setenv("STELLA_MCP_TEMPLATE_DIR", str(tmp_path))
+    server._clear_session_store()
+    try:
+        loaded = asyncio.run(server.call_tool("load_template", {"template_name": "sir"}))
+        assert not loaded.is_error
+        model_id, model = server._get_model_for_read(loaded.structured_content["model_id"])
+        response = asyncio.run(
+            server.call_tool("render_diagram", {"model_id": model_id, "auto_layout": auto_layout})
+        )
+        assert not response.is_error
+    finally:
+        server._clear_session_store()
+
+    root = ET.fromstring(response.structured_content["svg"])
+    labels = {label.text: label for label in root.findall("*[@class='label']")}
+    for element in (*model.stocks.values(), *model.flows.values(), *model.auxs.values()):
+        label = labels[model._display_name(element.name)]
+        assert float(label.attrib["x"]) == element.x
+        assert element.label_side in {"top", "bottom"}
+        assert (float(label.attrib["y"]) < element.y) == (element.label_side == "top")
+
+    rects = root.findall("*[@class='stock']")
+    for key, rect in zip(sorted(model.stocks), rects, strict=True):
+        stock = model.stocks[key]
+        left, top, width, height = (float(rect.attrib[k]) for k in ("x", "y", "width", "height"))
+        assert (width, height) == (stock.width, stock.height)
+        assert (left + width / 2, top + height / 2) == (stock.x, stock.y)
+        assert not top <= float(labels[stock.name].attrib["y"]) <= top + height
+
+    connectors = root.findall("*[@class='connector']")
+    for link, rendered in zip(
+        sorted(model.connectors, key=lambda c: c.uid), connectors, strict=True
+    ):
+        if link.points_locked:
+            assert [_point(pair) for pair in rendered.attrib["points"].split()] == link.points
+
+    pipes = root.findall("*[@class='flow-pipe']")
+    valves = root.findall("*[@class='flow-valve']")
+    for key, pipe, valve in zip(sorted(model.flows), pipes, valves, strict=True):
+        flow = model.flows[key]
+        source, target = model.stocks[flow.from_stock], model.stocks[flow.to_stock]
+        points = [_point(pair) for pair in pipe.attrib["points"].split()]
+        assert points == flow.points
+        assert points[0] == (source.x + source.width / 2, source.y)
+        assert points[-1] == (target.x - target.width / 2, target.y)
+        assert all(y == flow.y for _, y in points)
+        (x1, y1), (x2, y2) = map(_point, valve.attrib["d"].split()[:2])
+        assert ((x1 + x2) / 2, (y1 + y2) / 2) == (flow.x, flow.y)
+        assert flow.x == (points[0][0] + points[-1][0]) / 2
 
 
 def test_render_includes_display_name_labels():

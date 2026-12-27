@@ -16,7 +16,7 @@ structured tool result before returning it.
 | Layer | Modules | Dependency rule |
 | --- | --- | --- |
 | Model core | `model_types`, `model`, `model_layout`, `layout_graph`, `layout_router`, `layout_quality`, `layout_pipeline`, `xmile_features`, `xmile_parse`, `xmile_export`, `validator`, `render_svg` | Uses the Python standard library and project modules. It must not require simulation dependencies. |
-| MCP | `server`, `mcp_resources`, `tool_schemas`, `tool_handlers`, `tools/*`, `session_store` | Depends on `mcp`, `jsonschema`, and the model core. Importing the server must work with only core dependencies installed. |
+| MCP | `server`, `mcp_resources`, `tool_schemas`, `tool_handlers`, `tools/*`, `session_store` | Depends on `mcp`, `anyio`, `jsonschema`, and the model core. Importing the server must work with only core dependencies installed. |
 | Simulation | `simulate`, `analysis`, `calibrate` | Uses the optional `sim` extra: PySD, NumPy, pandas, and SciPy. Optional packages are imported only on simulation call paths. |
 
 The `sim` extra is an additive capability. Model creation, XMILE import/export,
@@ -101,6 +101,14 @@ optional caller-selected expiry, bounded expiry/revocation tombstones, and one
 `asyncio.Lock` per workspace. Handlers receive narrow operations through
 `HandlerContext`; they do not read or mutate registry dictionaries directly.
 
+Blocking tool and resource requests share a bounded worker pool. The event
+loop holds the workspace lock through computation, validation and publication.
+Workers read snapshots; imports and batch edits replace entries in a private
+registry until acceptance. Cancellation signals a cooperative stop, and the
+slot stays occupied until the worker exits. Revocation bypasses the queue.
+The last lifecycle check before accepting changes or starting publication
+is the commit decision; after that point publication runs to completion.
+
 MCP 2026-07-28 removes protocol sessions, so production state never depends on
 `server.request_context`, a transport object, or `id(session)`. Modern clients
 create an opaque workspace handle and send `workspace_id` with every stateful
@@ -126,7 +134,8 @@ workspace's current-model pointer.
 
 All 44 tools retain human-readable `content` and declare a JSON Schema 2020-12
 `outputSchema` for successful `structuredContent`. Contracts require stable
-top-level fields and types while nested Stella snapshot records remain open to
+top-level fields and types, including analysis backend and warning details,
+validation issues and calibration convergence. Nested records remain open to
 additive fields. The server validates success results before returning them,
 and SDK v2 clients validate them again. Classified `is_error` results use the
 separate stable error envelope and are not validated against success schemas,
@@ -134,12 +143,11 @@ matching the verified SDK v2 client behavior.
 
 ## Compatibility Contracts
 
-Version 0.14 retains these public surfaces from 0.13 except for the documented
-compatibility failures, SIR identifier migration, and additive evidence/backend
-metadata:
+Version 0.15 preserves these public surfaces from 0.14.2:
 
-- the existing 42 tool names, order, input behavior, annotations, text results,
-  and structured field meanings; workspace lifecycle tools are appended;
+- all 44 tool names and their order, with text and structured results. The
+  migration guide in the README covers opt-in replacement, nonselecting
+  reads, stricter inputs and handling of ambiguous imports;
 - imports from `stella_mcp.xmile`, `stella_mcp.xmile_io`,
   `stella_mcp.tool_schemas`, and `stella_mcp.tool_handlers`;
 - strict and permissive XMILE modes, with new early rejection for documented

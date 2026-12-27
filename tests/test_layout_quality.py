@@ -96,6 +96,33 @@ def test_unrelated_route_touch_is_a_crossing():
     assert metrics.connector_connector_crossings == ((str(first.uid), str(second.uid)),)
 
 
+def test_self_crossing_at_a_collinear_anchor_is_still_detected():
+    model = StellaModel("Crossing at an anchor")
+    model.add_aux("source", "1", x=100, y=200)
+    model.add_aux("target", "source", x=300, y=350)
+    connector = model.add_connector("source", "target")
+    model.set_connector_routing(
+        connector.uid, points=[(118, 200), (300, 200), (482, 200), (300, 100), (300, 332)]
+    )
+
+    metrics = analyze_layout(model)
+
+    assert metrics.route_self_intersections == (f"connector:{connector.uid}",)
+
+
+def test_closing_a_self_loop_is_not_a_repeated_waypoint():
+    model = StellaModel("Self loop")
+    model.add_stock("tank", "100", x=100, y=200)
+    flow = model.add_flow("return", "1", from_stock="tank", to_stock="tank", x=240, y=150)
+    flow.points = [(122.5, 200), (240, 100), (240, 200), (122.5, 200)]
+    flow.points_locked = True
+
+    metrics = analyze_layout(model)
+
+    assert metrics.repeated_route_points == ()
+    assert metrics.route_self_intersections == ()
+
+
 def test_analyzer_reports_an_avoidable_route_detour():
     model = StellaModel("Avoidable detour")
     model.add_aux("source", "1", x=100, y=100)

@@ -25,7 +25,7 @@ def findall_children(
 ) -> list[ET.Element]:
     """Prefer a single namespace for lists: merging fallbacks can double a flow."""
     if all_namespaces:
-        return [child for prefix in _PREFIXES for child in parent.findall(prefix + name)]
+        return [child for child in parent if xmile_name(child.tag) == name]
     for prefix in _PREFIXES:
         matches = parent.findall(prefix + name)
         if matches:
@@ -65,6 +65,8 @@ class XmileFeatureReport:
     """Feature support report retained with an imported model."""
 
     findings: tuple[XmileFeatureFinding, ...] = ()
+    # Opaque presentation data warrants a warning, not a simulation refusal.
+    preservation_warnings: tuple[str, ...] = ()
 
     @property
     def preserved_only(self) -> tuple[XmileFeatureFinding, ...]:
@@ -102,26 +104,69 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
     findings: list[XmileFeatureFinding] = []
     models = findall_children(root, "model", all_namespaces=True)
 
+    warnings: list[str] = []
     array_locations: list[str] = []
+    lookup_locations: list[str] = []
+    module_locations: list[str] = []
+    unsupported: dict[str, list[str]] = {
+        "conveyors": [],
+        "queues": [],
+        "aliases": [],
+        "instantaneous_flows": [],
+        "shadowed_variables": [],
+    }
     if findall_children(root, "dimensions"):
         array_locations.append("/xmile/dimensions")
-    headers = findall_children(root, "header")
-    if headers:
-        smiles = findall_children(headers[0], "smile")
-        if smiles and _truthy_flag(smiles[0].get("uses_arrays")):
-            array_locations.append("/xmile/header/smile/@uses_arrays")
+    for header in findall_children(root, "header", all_namespaces=True):
+        for smile in findall_children(header, "smile", all_namespaces=True):
+            if _truthy_flag(smile.get("uses_arrays")):
+                array_locations.append("/xmile/header/smile/@uses_arrays")
+    for specs in findall_children(root, "sim_specs", all_namespaces=True):
+        for key, value in specs.items():
+            if xmile_name(key) == "instantaneous_flows" and _truthy_flag(value):
+                unsupported["instantaneous_flows"].append("/xmile/sim_specs/@instantaneous_flows")
+    sections = [*models, *findall_children(root, "header", all_namespaces=True)]
+    metadata = any(node.attrib for node in sections) or bool(set(root.attrib) - {"version"})
+    for section in sections + findall_children(root, "sim_specs", all_namespaces=True):
+        for node in section:
+            name = xmile_name(node.tag)
+            if name in {"name", "uuid", "variables", "views", "start", "stop", "dt"}:
+                known = {"reciprocal"} if name == "dt" else set()
+                if set(node.attrib) - known:
+                    metadata = True
+    if metadata:
+        warnings.append("Additional XMILE model metadata is preserved but not interpreted")
     for model_index, model in enumerate(models):
-        variables = findall_children(model, "variables")
-        if not variables:
-            continue
-        for variable in list(variables[0]):
-            kind = xmile_name(variable.tag)
-            if kind is not None and findall_children(variable, "dimensions"):
-                variable_name = variable.get("name", "")
-                array_locations.append(
-                    f"/xmile/model[{model_index}]/variables/{kind}"
-                    f"[@name={variable_name!r}]/dimensions"
-                )
+        base = f"/xmile/model[{model_index}]"
+        for views in findall_children(model, "views", all_namespaces=True):
+            diagrams = findall_children(views, "view", all_namespaces=True)
+            if len(diagrams) > 1:
+                warnings.append(f"{base}: extra views are preserved but not rendered or edited")
+            if any(xmile_name(n.tag) == "alias" for view in diagrams for n in view.iter()):
+                warnings.append(f"{base}: diagram aliases are preserved but not rendered or edited")
+        primary = find_child(model, "variables")
+        for index, variables in enumerate(
+            findall_children(model, "variables", all_namespaces=True)
+        ):
+            if variables is not primary and len(variables):
+                unsupported["shadowed_variables"].append(f"{base}/variables[{index}]")
+            for variable in variables:
+                kind = xmile_name(variable.tag)
+                if kind is None:
+                    continue
+                location = f"{base}/variables/{kind}[@name={variable.get('name', '')!r}]"
+                if find_child(variable, "dimensions") is not None:
+                    array_locations.append(f"{location}/dimensions")
+                if kind == "gf":
+                    lookup_locations.append(location)
+                elif kind == "module":
+                    module_locations.append(location)
+                elif kind == "alias":
+                    unsupported["aliases"].append(location)
+                elif kind == "stock":
+                    for marker in ("queue", "conveyor"):
+                        if find_child(variable, marker) is not None:
+                            unsupported[marker + "s"].append(f"{location}/{marker}")
     if array_locations:
         findings.append(
             XmileFeatureFinding(
@@ -135,21 +180,6 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
             )
         )
 
-    lookup_locations: list[str] = []
-    module_locations: list[str] = []
-    for model_index, model in enumerate(models):
-        variables = findall_children(model, "variables")
-        if not variables:
-            continue
-        for lookup in findall_children(variables[0], "gf"):
-            lookup_locations.append(
-                f"/xmile/model[{model_index}]/variables/gf[@name={lookup.get('name', '')!r}]"
-            )
-        for module in findall_children(variables[0], "module"):
-            module_locations.append(
-                f"/xmile/model[{model_index}]/variables/module"
-                f"[@name={module.get('name', '')!r}]"
-            )
     if lookup_locations:
         findings.append(
             XmileFeatureFinding(
@@ -191,7 +221,20 @@ def detect_xmile_features(root: ET.Element) -> XmileFeatureReport:
             )
         )
 
-    return XmileFeatureReport(findings=tuple(findings))
+    for feature, locations in unsupported.items():
+        if locations:
+            findings.append(
+                XmileFeatureFinding(
+                    code=f"xmile.{feature}",
+                    status="preserved_only",
+                    message=(
+                        f"XMILE {feature.replace('_', ' ')} are retained as XML only; "
+                        "strict export and simulation are unavailable"
+                    ),
+                    locations=tuple(locations),
+                )
+            )
+    return XmileFeatureReport(tuple(findings), tuple(warnings))
 
 
 def ensure_supported_for_simulation(report: XmileFeatureReport) -> None:

@@ -140,7 +140,7 @@ def test_add_variables_failure_leaves_model_unchanged(monkeypatch):
         "model_id": "pop",
         "auxs": [
             {"name": "good_aux", "equation": "1"},
-            {"name": "Population", "equation": "2"},  # duplicate name -> error
+            {"name": "population", "equation": "2"},  # duplicate XMILE name -> error
         ],
     })
 

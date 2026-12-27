@@ -27,7 +27,7 @@
     "title": "Lotka-Volterra"
   },
   "carbon_cycle_2box": {
-    "description": "Two-box carbon exchange between atmosphere and ocean reservoirs.",
+    "description": "Two-box carbon exchange between atmosphere and land reservoirs.",
     "tags": [
       "climate",
       "carbon",

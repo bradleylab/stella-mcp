@@ -557,6 +557,21 @@ def test_calibrate_tool(monkeypatch):
     assert math.isclose(sc["parameters"][0]["fitted"], 3.0, rel_tol=1e-3)
 
 
+def test_calibrate_tool_nonconvergence_is_a_result_with_a_reason(monkeypatch):
+    monkeypatch.setattr(server_mod, "_get_session_key", lambda: 7005)
+    _build_accumulator_tool("limited")
+    result = asyncio.run(server_mod.call_tool("calibrate", {
+        "model_id": "limited", "observations": _obs_for_rate(3),
+        "parameters": [{"name": "rate", "initial": 1.0}], "max_nfev": 1,
+    }))
+    assert not result.is_error
+    optimizer = result.structured_content["optimizer"]
+    assert optimizer["converged"] is False
+    text = result.content[0].text
+    assert "model_id=limited" in text and "did not converge" in text.lower()
+    assert optimizer["message"] in text and "max_nfev" in text
+
+
 def test_calibrate_tool_malformed_args_is_clean_error(monkeypatch):
     monkeypatch.setattr(server_mod, "_get_session_key", lambda: 7004)
     _build_accumulator_tool("cal2")
