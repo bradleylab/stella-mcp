@@ -23,6 +23,7 @@ from stella_mcp.model_types import (
     Module,
     SimSpecs,
     Stock,
+    require_xml_text,
 )
 from stella_mcp.xmile_features import XmileFeatureReport
 
@@ -42,7 +43,7 @@ class StellaModel:
     """Represents a complete Stella system dynamics model."""
 
     def __init__(self, name: str = "Untitled"):
-        self.name = name
+        self.name = require_xml_text(name)
         self.uuid = str(uuid.uuid4())
         self.source_uuid: str | None = None
         self.source_vendor_xml: str | None = None
@@ -528,6 +529,7 @@ class StellaModel:
 
     def _validate_new_variable_name(self, name: str, *, replacing=None):
         """A named inline table can share its owner's name, but not another's."""
+        require_xml_text(name)
         if not name.strip():
             raise ValueError("Variable name cannot be empty")
         key = identifier_key(name)

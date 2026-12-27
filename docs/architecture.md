@@ -7,7 +7,7 @@ live in focused modules.
 
 ## Dependency Boundaries
 
-The package has two unconditional runtime dependencies: `mcp>=2.2.0,<3` and
+The package requires `anyio>=4`, `mcp>=2.2.0,<3` and
 `jsonschema>=4.20.0`. The minimum SDK version includes the 2.2.0 security
 fixes and supports both MCP 2026-07-28 and legacy stdio clients. JSON Schema
 validation is declared directly because Stella validates every successful
@@ -77,8 +77,8 @@ layout pipeline and `xmile_export`. Callers should continue importing public
 model types from `stella_mcp.xmile`; implementation code may import from the
 owner modules directly when that clarifies the dependency.
 
-Parser changes must preserve strict and permissive warning behavior. In 0.13,
-strict mode rejects arrays, compositional module instances, additional top-level
+Parser changes must preserve strict and permissive warning behavior.
+Strict mode rejects arrays, compositional module instances, additional top-level
 models, and confirmed reserved identifiers. Permissive mode records deterministic
 findings and retains the selected unsupported fragments at their structural level;
 those constructs remain preserved-only and are blocked at the shared PySD compile

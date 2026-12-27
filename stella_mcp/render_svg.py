@@ -23,6 +23,7 @@ from .layout_quality import (
     label_font_points,
 )
 from .layout_router import element_box
+from .model_types import require_xml_text
 from .xmile import AUX_RADIUS, StellaModel
 
 _VALVE_HALF = 7.0  # Half-size of the flow valve bowtie glyph
@@ -291,4 +292,4 @@ def render_model_svg(model: StellaModel, *, margin: float = 40.0) -> str:
         *body,
         "</svg>",
     ]
-    return "\n".join(lines)
+    return require_xml_text("\n".join(lines))

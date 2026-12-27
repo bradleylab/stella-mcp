@@ -181,6 +181,36 @@ def test_case_variants_require_repair_before_analysis(tmp_path, order):
     }
 
 
+@pytest.mark.parametrize("kind,name", [
+    ("aux", "Final  Time"), ("aux", "Fínal Time!"), ("flow", "Time Step?"),
+    ("stock", "INITIAL__TIME"), ("aux", "SavePer!"),
+])
+def test_backend_clock_is_not_a_model_variable(monkeypatch, kind, name):
+    model = StellaModel("Clock")
+    model.set_sim_specs(start=0, stop=10, dt=1)
+    model.add_stock("Water", "0")
+    model.add_flow("inlet", "1", to_stock="Water")
+    getattr(model, f"add_{kind}")(name, "3")
+    monkeypatch.setattr("stella_mcp.simulate._import_pysd", lambda: pytest.fail("unsafe compile"))
+    with pytest.raises(ValueError, match="PySD control"):
+        run_simulation(model)
+
+
+@pytest.mark.parametrize("kind", ["aux", "flow"])
+def test_numeric_lookup_input_is_not_a_constant_parameter(kind):
+    from stella_mcp.analysis import _baseline_param_value
+    from stella_mcp.calibrate import _setup_parameters
+
+    model = StellaModel("Lookup baseline")
+    model.add_stock("Water", "0")
+    getattr(model, f"add_{kind}")("Rate", "1", graphical_function=GraphicalFunction(
+        xpts=[0, 1], ypts=[0, 10],
+    ))
+    assert _baseline_param_value(model, "Rate") is None
+    with pytest.raises(ValueError, match="not calibratable"):
+        _setup_parameters(model, [{"name": "Rate"}], "least_squares")
+
+
 def test_all_analysis_tools_refuse_cross_kind_collision_before_backend(monkeypatch, tmp_path):
     path = tmp_path / "collision.xmile"
     path.write_text("""<xmile><model><variables>

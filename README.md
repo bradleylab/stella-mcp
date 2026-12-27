@@ -84,7 +84,11 @@ client uses, then restart the client.
   declaration could not be retained, correct the original file and reimport.
 - **Repair invalid time settings.** A permissive import can show a fallback
   start, stop or time step. Correct each flagged field with `set_sim_specs`
-  before simulating or saving.
+  before simulating or saving. Rename variables that PySD would interpret as
+  clock controls (such as `Final Time` or `Time Step`) before running analyses.
+- **Read diagram data from `structuredContent.svg`.** The default text block
+  is a summary. Request `include_image: true` for an image block or use
+  `filepath` to save the SVG.
 
 ## Configuration
 
@@ -120,7 +124,8 @@ Add to your `claude_desktop_config.json`:
 
 ### Claude Code
 
-Add to your `.claude/settings.json`:
+Add the server under `mcpServers` in the project's `.mcp.json`, then approve
+it when prompted in Claude Code. Check the connection with `claude mcp get stella`.
 
 ```json
 {
@@ -593,11 +598,11 @@ Claude: [Uses create_model, add_stock (x4), add_aux (x8), add_flow (x6), save_mo
 The `render_diagram` tool renders the model as an SVG stock-and-flow diagram
 — stocks as rectangles, auxiliaries as circles, flows as valved pipes
 (clouds mark sources/sinks), and dependency connectors as routed polylines. The SVG is
-returned inline so an agent can inspect the layout, and optionally written
+returned in `structuredContent.svg` and optionally written
 to a file you can open in any browser. It runs auto-layout first by default,
 so a freshly built model renders without manual positioning. Set
 `include_image: true` to add an `image/svg+xml` block for clients that
-display SVG. Text and the structured `svg` string remain available either way.
+display SVG. The text summary and structured SVG remain available either way.
 
 ```json
 {"name":"render_diagram","arguments":{"model_id":"sir_baseline","filepath":"./sir.svg"}}
@@ -606,7 +611,7 @@ display SVG. Text and the structured `svg` string remain available either way.
 The diagram below comes from `render_diagram` using the built-in `sir`
 template's saved positions:
 
-![SIR model rendered by render_diagram](docs/images/sir.svg)
+![SIR model rendered by render_diagram](https://raw.githubusercontent.com/bradleylab/stella-mcp/13733b0af94aae826c0840b12a1f10b4c0f1e3a7/docs/images/sir.svg)
 
 ## Simulation
 
@@ -641,7 +646,7 @@ Notes and caveats:
   identifies the installed PySD version, actual method, declared method,
   unsupported-feature preflight, and warnings.
 - Standalone lookup tables, arrays, compositional module instances and additional top-level models are
-  preserved-only in 0.14. They fail before PySD with a structured
+  preserved for round trips only. They fail before PySD with a structured
   `unsupported_model_feature` error rather than being silently scalarized or
   flattened.
 - For numerical comparisons, use continuous inline lookups. PySD may interpolate
@@ -729,6 +734,8 @@ local derivative. Notes:
   parameters, not a product, so the cap only trips on genuinely large sweeps.
 - `elasticity` is `null` when it cannot be defined (a non-constant parameter,
   or a zero baseline metric/parameter); `range_sensitivity` is still reported.
+  A numeric lookup input is not its output, so lookup parameters also return
+  `null` elasticity and cannot be used as calibration constants.
 - `save_sweep_csv` writes a long `parameter, value, metric` table.
 - Like scenario comparison, the model is compiled once and reused across the
   whole sweep.
@@ -792,6 +799,8 @@ Beyond tools, the server exposes MCP-native affordances:
   parallelize read-only calls. Inspection tools (`inspect_model`,
   `validate_model`, `list_*`, `get_model_xml`) are read-only. Deletion tools
   and all seven tools that can write files are marked destructive.
+  Reading user templates may create a persistent lock file or recover an
+  interrupted save in the template directory. It does not edit the open model.
 - **Resources.** Templates and workspace models are readable as resources:
   - `stella://templates/{name}` — a built-in or user template's `.stmx`
   - `stella://workspaces/{workspace_id}/models/{model_id}` — an explicit
@@ -902,7 +911,7 @@ artifacts are intentionally not committed to the source tree.
 
 ## Project Structure
 
-See [`docs/architecture.md`](docs/architecture.md) for dependency boundaries,
+See [`docs/architecture.md`](https://github.com/bradleylab/stella-mcp/blob/main/docs/architecture.md) for dependency boundaries,
 module ownership, workspace lifecycle, and compatibility contracts.
 
 ```

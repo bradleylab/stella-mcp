@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import tempfile
 import threading
+import unicodedata
 import warnings
 from collections.abc import Iterable
 from contextlib import contextmanager
@@ -137,14 +139,12 @@ def constant_parameter_value(model: StellaModel, key: str | None) -> float | Non
     """
     if key is None:
         return None
-    if key in model.auxs:
-        equation = model.auxs[key].equation
-    elif key in model.flows:
-        equation = model.flows[key].equation
-    else:  # stock or unknown -> not a calibratable constant
+    variable = model.auxs.get(key) or model.flows.get(key)
+    # A literal on a graphical function is its input, not its output.
+    if variable is None or variable.graphical_function is not None:
         return None
     try:
-        return float(equation)
+        return float(variable.equation)
     except (TypeError, ValueError):
         return None
 
@@ -251,6 +251,18 @@ def check_simulation_model(model: StellaModel) -> None:
     ensure_supported_for_simulation(model.xmile_feature_report)
     if collisions := model.identifier_collisions():
         raise ValueError(" ".join(collisions))
+    # PySD identifies clock controls by generated Python name, not XMILE spelling.
+    # Check before translation: a shadowed dt or stop also bypasses the grid limit.
+    for registry in (model.stocks, model.flows, model.auxs):
+        for key in registry:
+            name = re.sub(r"\s+", "_", key.replace("\\n", " ").lower())
+            ascii_name = unicodedata.normalize("NFD", name).encode("ascii", "ignore").decode()
+            identifier = re.sub("_+", "_", re.sub("[^a-z0-9_]", "", ascii_name))
+            if identifier in {"initial_time", "final_time", "time_step", "saveper", "time"}:
+                raise ValueError(
+                    f"Rename {registry[key].name!r} before simulation: "
+                    f"it conflicts with the PySD control {identifier!r}."
+                )
     check_time_grid(model)
 
 

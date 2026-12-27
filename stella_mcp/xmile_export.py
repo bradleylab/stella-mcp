@@ -12,7 +12,15 @@ from .equation_parser import (
     StellaReservedIdentifierError,
     find_stella_reserved_identifiers,
 )
-from .model_types import ISEE_NS, XMILE_NS, Flow, GraphicalFunction, Stock, xmile_name
+from .model_types import (
+    ISEE_NS,
+    XMILE_NS,
+    Flow,
+    GraphicalFunction,
+    Stock,
+    require_xml_text,
+    xmile_name,
+)
 
 _XML_NS = "http://www.w3.org/XML/1998/namespace"
 
@@ -614,7 +622,7 @@ def model_to_xml(
         model._append_xml_fragment(lines, fragment, "\t")
     lines.append("</xmile>")
 
-    return "\n".join(lines)
+    return require_xml_text("\n".join(lines))
 
 
 def _append_views(model, lines: list[str]) -> None:

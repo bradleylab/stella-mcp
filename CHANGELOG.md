@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.15.0] - 2026-12-26
+## [0.15.0] - 2026-12-27
 
 ### Migration
 
@@ -18,6 +18,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Deleting the current model leaves no selection. Pass the ID on edits.
 - New declarations reject ambiguous names. Imported conflicts must be
   resolved before strict export or simulation. See the README for repair guidance.
+- Diagram previews return a text summary and `structuredContent.svg`.
+  Set `include_image: true` for a separate image block.
+
+### Fixed
+
+- Reject simulation names that would override the PySD clock. Recheck past
+  runs if a variable name resembled a time control, such as `Final Time`.
+- Do not use numeric lookup inputs as calibration constants or elasticity
+  baselines. Recheck affected fits and elasticities; lookup sweeps still
+  report their endpoint slopes.
+- Reject XML-invalid characters before saving or replacing a model.
 
 ### Changed
 

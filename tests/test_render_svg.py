@@ -45,6 +45,13 @@ def test_render_returns_well_formed_xml():
     assert root.tag.endswith("svg")
 
 
+def test_invalid_label_cannot_produce_malformed_svg():
+    model = _positioned_model()
+    model.auxs["rate"].name = "r\x0bate"
+    with pytest.raises(ValueError, match="Invalid XML character"):
+        render_model_svg(model)
+
+
 def test_render_element_counts_by_class():
     svg = render_model_svg(_positioned_model())
     counts = _count_by_class(svg)
