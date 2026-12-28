@@ -169,9 +169,34 @@ For a new model:
 
 For imported models:
 
-1. `read_model` with `compat_mode="permissive"` to inspect warnings.
-2. Run `inspect_model` to understand model structure.
-3. Use `compat_mode="strict"` before final save when round-trip fidelity matters.
+1. Open the original UTF-8 `.stmx` with `read_model` and `compat_mode="strict"`.
+2. Check `document` in the result or `inspect_model`. A non-null document
+   means the original bytes are retained. Review `protected_features` and
+   `operations` before editing. An operation may still fail its per-target checks.
+3. Pass `expected_revision` from the document and `dry_run: true` to preview
+   an edit. Repeat without dry run using the **original** revision to commit.
+   Use the returned revision for subsequent edits. Changes are cumulative
+   relative to the original. Failed calls leave prior successful edits intact.
+4. Use `save_model` with a fresh `.stmx` path and `auto_layout: false`.
+   Keep the input unchanged until the last save. A no-op copies its bytes.
+   Verify behavior and layout in Stella Professional before adopting the copy.
+
+Source editing is limited to parent `update_aux` text equations (finite
+constants or IF TIME comparisons with literal branches), and, on a clear
+single stock-flow diagram, one new stock with an optional horizontal external
+inflow. Use explicit positions and connect a copied variable to its new flow
+before saving. Arrays and module internals are preserved, not edited, simulated
+or fully validated. Renames, deletions, conversion, relayout and overwrite
+are refused for source documents.
+
+A null or absent `document` means builder/conversion behavior, **not** byte
+preservation. This includes interchange formats, simple MCP-generated files,
+viewless constraint conversions and permissive settings repair. Do not retry
+a failed strict edit in permissive mode to bypass a refusal.
+
+Migration from 0.15: native input with a DTD, non-UTF-8 encoding, incomplete
+declarations or ambiguous identifiers can now fail even in permissive mode.
+Repair or convert a separate copy in Stella before retrying.
 
 ### Modern stdio: create, save and reopen
 
@@ -831,7 +856,7 @@ The `validate_model` tool checks for:
 ## XMILE Compatibility
 
 - Output files use the [XMILE standard](https://docs.oasis-open.org/xmile/xmile/v1.0/xmile-v1.0.html)
-- Use `save_model` with a `.stmx` path (or no extension) for Stella.
+- For models **without** a source document, use `save_model` with a `.stmx` path (or no extension) for Stella.
   Stella Professional 4.4.1 treats even `<non_negative>false</non_negative>`
   as a constraint. For supported models, Stella files, previews, workspace
   resources and new templates mark only the stocks and flows that should
@@ -843,7 +868,7 @@ The `validate_model` tool checks for:
   Even in strict mode, `read_model` warns about settings in an incoming
   `.stmx` that Stella would read differently. `save_model` warns when
   preserving those settings in XMILE.
-- For files with multiple models, permissive export retains shared defaults.
+- For conversion of files with multiple models, permissive export retains shared defaults.
   If Stella would read a constraint differently, the warning names affected
   variables in the first model. Additional models are preserved but not checked.
   In that case both model resource URI forms return an error directing you
@@ -854,7 +879,7 @@ The `validate_model` tool checks for:
   unsupported XML fragments where practical, while returning explicit warnings.
   Editing supported variables does not guarantee references inside preserved-only
   fragments are updated.
-- `strict` import/export rejects standalone lookup tables, arrays, compositional
+- Outside source preservation, `strict` import/export rejects standalone lookup tables, arrays, compositional
   module instances, additional top-level models, conveyors, queues, instantaneous
   flows, ambiguous identifiers and confirmed Stella/XMILE reserved identifiers.
   Preserving XML for unsupported features does not enable their simulation.

@@ -186,6 +186,8 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         model_id, model = get_model(arguments.get("model_id"))
         summary = model_to_summary(model_id, model)
         payload: dict[str, Any] = {"model": summary}
+        if model.document:
+            payload["document"] = model.document.describe()
         include_validation = arguments.get("include_validation", True)
         if include_validation:
             issues = validate_model(model)

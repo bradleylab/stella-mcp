@@ -68,7 +68,7 @@ _ANNOTATION_FIELDS = (
     "idempotent_hint",
     "open_world_hint",
 )
-_TOOL_CATALOG_SHA256 = "e7bff53da6d419e9cec95c8c34a4903e7169489da40ab17fac98c6708c81a5f3"
+_TOOL_CATALOG_SHA256 = "b5b39787afab786771f69963d980875b9ffadda4ec60f2f7f3047c0d78f856f8"
 
 
 def test_tool_catalog_keeps_0_14_names_and_matches_current_snapshot():

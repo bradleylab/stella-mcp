@@ -52,9 +52,10 @@ from .session_store import (
     current_workspace_id,
     worker_state,
 )
+from .source_document import EDIT_TOOLS, plan_edit
 from .tool_handlers import register_tool_handlers
 from .tool_results import success_result
-from .tool_schemas import build_tool_definitions
+from .tool_schemas import _MUTATING_TOOLS, build_tool_definitions
 from .tools.shared import InputValidator, check_tool_arguments
 from .xmile import GraphicalFunction, StellaModel
 
@@ -348,15 +349,41 @@ async def _run_tool(
 ) -> CallToolResult:
     store = _workspace_store
     state = store.require(workspace_id) if workspace_id else None
-    background = name in _BACKGROUND
+    key = args.get("model_id") or (state.current_model_id if state else None)
+    model = state.models.get(key) if state else None
+    document = model.document if model else None
+    if "expected_revision" in args and (not document or document.revision != args["expected_revision"]):
+        raise ValueError("Stale or missing document revision; inspect the current model")
+    if document and name in {"delete_variable", "delete_module", "save_as_template"}:
+        raise ValueError(f"{name} is not supported on a source-backed document")
+    if document and name in {"save_model", "get_model_xml"} and args.get("auto_layout"):
+        raise ValueError("Source documents require auto_layout=false")
+    if args.get("dry_run") and not document:
+        raise ValueError("dry_run requires a source-backed document")
+    editing = document and name in _MUTATING_TOOLS and name not in {
+        "read_model", "load_template", "build_model", "create_model",
+    }
+    if editing and name not in EDIT_TOOLS:
+        raise ValueError(f"{name} is not supported on a source-backed document")
+    background = name in _BACKGROUND or bool(editing)
     draft = state.fork() if state and background else None
 
     with publication() as pending:
         def prepare():
+            if editing:
+                draft.models[key] = store.snapshot(workspace_id, key)[1]
             response = handler(args)
             result = response if isinstance(response, CallToolResult) else CallToolResult(content=response)
             if result.is_error:
                 return result
+            if editing:
+                candidate = draft.models[key]
+                requested = candidate._normalize_name(args["name"]) if name == "update_aux" else None
+                plan_edit(candidate, requested)
+                if args.get("dry_run"):
+                    result.structured_content["dry_run"] = True
+                    result.content[0].text = "Preview only: " + result.content[0].text
+                result.structured_content["document"] = candidate.document.describe()
             if pending.commit:
                 outputs = pending.describe()
                 result.structured_content["outputs"] = outputs
@@ -389,7 +416,9 @@ async def _run_tool(
                 logging.getLogger(__name__).info(
                     "%s published: %s", name, [item["action"] for item in pending.describe()]
                 )
-        if draft:
+        if editing:
+            document.check_source()
+        if draft and not args.get("dry_run"):
             state.accept(draft)
         return result
 
@@ -443,6 +472,11 @@ async def call_tool(
                 previous = state.current_model_id
                 token = current_workspace_id.set(workspace_id)
                 try:
+                    if name in EDIT_TOOLS:
+                        target = state.models.get(args.get("model_id") or previous)
+                        if target and target.document:
+                            async with _workspace_store.jobs.admit(None):
+                                return await _run_tool(name, handler, args, workspace_id, progress)
                     return await _run_tool(name, handler, args, workspace_id, progress)
                 except Exception:
                     state.current_model_id = previous

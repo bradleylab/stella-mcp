@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.16.0rc1] - 2026-12-28
+
+Private evaluation candidate. Preserve native Stella XML for scoped scalar edits
+and passive accumulator additions. Add revision checks and dry-run previews.
+Independent native acceptance is pending.
+
 ## [0.15.0] - 2026-12-27
 
 ### Migration

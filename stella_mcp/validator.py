@@ -56,6 +56,11 @@ class ModelValidator:
         """Run all validation checks and return errors/warnings."""
         self.errors = []
 
+        if self.model.document and self.model.xmile_feature_report.preserved_only:
+            self.errors.append(ValidationError(
+                "error", "incomplete_validation",
+                "Parent-only checks cannot validate preserved structures; verify in Stella.",
+            ))
         for message in self.model.identifier_collisions():
             self.errors.append(ValidationError("error", "ambiguous_identifier", message))
         try:
