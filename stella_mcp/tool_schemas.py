@@ -239,6 +239,17 @@ def _apply_output_contracts(tools: list[Tool]) -> list[Tool]:
         else:
             required = list(_OUTPUT_REQUIRED[tool.name])
             properties = {field: _output_property(tool.name, field) for field in required}
+        if tool.name in {"read_model", "save_model", "inspect_model", "update_aux",
+                         "add_stock", "add_flow", "add_connector"}:
+            properties["document"] = {"type": ["object", "null"]}
+            if tool.name not in {"read_model", "inspect_model"}:
+                properties["dry_run"] = {"type": "boolean"}
+                tool.input_schema["properties"]["dry_run"] = {
+                    "type": "boolean", "description": "Preview source changes without committing."
+                }
+                tool.input_schema["properties"]["expected_revision"] = {
+                    "type": "string", "description": "Require this source document revision."
+                }
         tool.output_schema = {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "type": "object",

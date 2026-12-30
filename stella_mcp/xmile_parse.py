@@ -31,7 +31,9 @@ from .xmile_features import (
 )
 
 
-def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaModel:
+def parse_stmx_file(
+    filepath: str, compat_mode: str = "permissive", *, source_root: ET.Element | None = None,
+) -> StellaModel:
     """Parse an existing .stmx file and return a StellaModel.
 
     Args:
@@ -47,13 +49,14 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             raise ValueError(message)
         compat_warnings.append(message)
 
-    tree = ET.parse(filepath)
-    root = tree.getroot()
+    root = ET.parse(filepath).getroot() if source_root is None else source_root
     model_elems = findall_children(root, "model", all_namespaces=True)
     if xmile_name(root.tag) != "xmile" or not model_elems:
         raise ValueError("Expected an XMILE document with an xmile root and a model")
     feature_report = detect_xmile_features(root)
-    if mode == "strict" and feature_report.preserved_only:
+    protected = {"xmile.arrays", "xmile.module_instances", "xmile.nested_models"}
+    can_preserve = source_root is not None and set(feature_report.preserved_only_codes) <= protected
+    if mode == "strict" and feature_report.preserved_only and not can_preserve:
         raise UnsupportedModelFeatureError(feature_report.preserved_only)
     compat_warnings.extend(finding.message for finding in feature_report.preserved_only)
     compat_warnings.extend(feature_report.preservation_warnings)
@@ -800,6 +803,11 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
             )
             module.view_extra_children_xml = collect_extra_children(group_elem, set())
 
+        # Module ports are opaque endpoints, not editable variables.
+        ports = {
+            model._normalize_name(node.get("name", ""))
+            for node in variables if xmile_name(node.tag) == "module" and node.get("name")
+        } if source_root is not None and variables is not None else set()
         # Extract connectors
         for conn_elem in findall_children(view, "connector", all_namespaces=True):
             if any(xmile_name(node.tag) == "alias" for node in conn_elem.iter()):
@@ -822,11 +830,11 @@ def parse_stmx_file(filepath: str, compat_mode: str = "permissive") -> StellaMod
 
             from_norm = model.reference_key(from_elem.text)
             to_norm = model.reference_key(to_elem.text)
-            if not model._has_variable(from_norm):
+            if not model._has_variable(from_norm) and from_norm not in ports:
                 compat_issue(
                     f"Connector uid={uid} source '{from_norm}' does not match a model variable"
                 )
-            if not model._has_variable(to_norm):
+            if not model._has_variable(to_norm) and to_norm not in ports:
                 compat_issue(
                     f"Connector uid={uid} target '{to_norm}' does not match a model variable"
                 )

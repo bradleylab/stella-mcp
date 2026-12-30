@@ -15,12 +15,12 @@ from mcp.types import ImageContent, Tool
 
 from ..layout_quality import layout_report_to_dict, layout_warning_suffix
 from ..model_snapshot import model_to_summary, template_info_to_dict
-from ..publication import staged_output
+from ..publication import Output, staged_output
 from ..render_svg import render_model_svg
+from ..source_document import read_document
 from ..templates import _save_template_snapshot, get_template_info, load_template_model
 from ..templates import list_templates as list_available_templates
 from ..tool_results import success_result
-from ..xmile import parse_stmx
 from .shared import (
     HandlerContext,
     RegisterTool,
@@ -216,6 +216,35 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
         filepath = Path(arguments["filepath"])
         if not filepath.suffix:
             filepath = filepath.with_suffix(".stmx")
+        doc = model.document
+        if doc:
+            if filepath.suffix.lower() != ".stmx" or arguments.get("resolve_layout_violations"):
+                raise ValueError("Source documents require .stmx output without relayout")
+            if arguments.get("overwrite"):
+                raise ValueError("Source-preserving saves require a fresh destination")
+            from ..source_geometry import _literal
+            for key in model.flows.keys() - doc.baseline.flows.keys():
+                if not _literal(model.flows[key].equation) and not any(
+                    c.to_var == key for c in model.connectors[len(doc.baseline.connectors):]
+                ):
+                    raise ValueError("Add the dependency connector before saving")
+            doc.check_source()
+            dry = arguments.get("dry_run", False)
+            if dry:
+                filepath = Output(filepath, False).path
+            else:
+                with staged_output(filepath, False, before_publish=doc.check_source) as output:
+                    filepath = output.path
+                    with output.open_binary() as stream:
+                        stream.write(doc.current)
+            return success_result(
+                f"{'Preview' if dry else 'Saved'}: {filepath} ({len(doc.changes)} changes)",
+                {"model_id": model_id, "filepath": str(filepath), "layout": None,
+                 "compatibility_warnings": model.compatibility_warnings,
+                 "document": doc.describe(), "dry_run": dry},
+            )
+        if arguments.get("dry_run"):
+            raise ValueError("dry_run requires a source-backed Stella document")
         with staged_output(filepath, arguments.get("overwrite", False)) as output:
             filepath = output.path
             xml_content = model.to_xml(
@@ -281,10 +310,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
     @register("read_model")
     def _handle_read_model(arguments: dict[str, Any]) -> ToolResponse:
         filepath = Path(arguments["filepath"])
-        model = parse_stmx(
-            str(filepath),
-            compat_mode=arguments.get("compat_mode", "permissive"),
-        )
+        model = read_document(filepath, arguments.get("compat_mode", "permissive"))
         model_id = set_current_model(model, model_id=arguments.get("model_id"))
         n_stocks = len(model.stocks)
         n_flows = len(model.flows)
@@ -303,6 +329,7 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
                 "model_id": model_id,
                 "filepath": str(filepath),
                 "model": model_to_summary(model_id, model),
+                "document": model.document.describe() if model.document else None,
                 "compatibility_warnings": list(model.compatibility_warnings),
             },
         )

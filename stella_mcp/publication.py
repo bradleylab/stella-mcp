@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import os
 import stat
 import tempfile
@@ -9,7 +10,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TextIO
+from typing import BinaryIO, TextIO
 
 _BUILTINS = Path(__file__).resolve().parent / "builtin_templates"
 
@@ -68,10 +69,19 @@ class Output:
 
     @contextmanager
     def open_text(self) -> Iterator[TextIO]:
+        with self.open_binary() as stream:
+            text = io.TextIOWrapper(stream, encoding="utf-8", newline="")
+            try:
+                yield text
+            finally:
+                text.detach()
+
+    @contextmanager
+    def open_binary(self) -> Iterator[BinaryIO]:
         self.check()
         fd, name = tempfile.mkstemp(dir=self.path.parent, prefix=".stella-")
         self.stage = Path(name)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as stream:
+        with os.fdopen(fd, "wb") as stream:
             item = os.fstat(fd)
             self.stage_id = item.st_dev, item.st_ino
             if _identity(self.stage) != self.stage_id or item.st_nlink != 1:
@@ -156,7 +166,8 @@ def defer_publication(outputs: list[Output], commit: Callable[[], None]) -> None
 
 @contextmanager
 def staged_output(path: str | Path | None, overwrite: bool, *,
-                  protected: str | None = None) -> Iterator[Output | None]:
+                  protected: str | None = None,
+                  before_publish: Callable[[], None] | None = None) -> Iterator[Output | None]:
     if not isinstance(overwrite, bool):
         raise ValueError("overwrite must be a boolean")
     if path is None:
@@ -167,7 +178,12 @@ def staged_output(path: str | Path | None, overwrite: bool, *,
     output = Output(Path(path), overwrite, protected=protected)
     try:
         yield output
-        defer_publication([output], output.publish)
+        def commit():
+            if before_publish:
+                before_publish()
+            output.publish()
+
+        defer_publication([output], commit)
     except BaseException:
         output.cleanup()
         raise

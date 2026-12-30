@@ -45,6 +45,7 @@ class StellaModel:
     def __init__(self, name: str = "Untitled"):
         self.name = require_xml_text(name)
         self.uuid = str(uuid.uuid4())
+        self.document = None  # Set only for source-preserving MCP imports.
         self.source_uuid: str | None = None
         self.source_vendor_xml: str | None = None
         self.source_product_xml: str | None = None
@@ -1176,6 +1177,11 @@ class StellaModel:
         for_stella: bool = False,
     ) -> str:
         """Generate XMILE, optionally resolving constraints for Stella .stmx files."""
+        if self.document:
+            if resolve_layout_violations or not for_stella:
+                raise ValueError("Source documents require .stmx output without relayout")
+            self.last_export_warnings = list(self.compatibility_warnings)
+            return self.document.current.decode("utf-8")
         return xmile_export.model_to_xml(
             self,
             auto_layout=auto_layout,
