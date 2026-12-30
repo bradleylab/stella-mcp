@@ -106,7 +106,8 @@ async def _exercise(
         assert client.server_info.version == expected_version
         tools = await client.list_tools()
         names = [tool.name for tool in tools.tools]
-        assert len(names) == 44
+        assert len(names) == 46
+        assert {"batch_edit", "query_scalars"} <= set(names)
         assert names[-2:] == ["create_workspace", "revoke_workspace"]
         assert "code" not in names
         catalog = {tool.name: tool for tool in tools.tools}
@@ -204,7 +205,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             _regression(python, server_cwd, env)
     print(
         "installed MCP smoke passed from isolated cwd: "
-        f"{args.expected_version}; modern + legacy; 44 tools; no Code Mode"
+        f"{args.expected_version}; modern + legacy; 46 tools; no Code Mode"
     )
     return 0
 

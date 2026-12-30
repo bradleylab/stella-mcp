@@ -86,11 +86,11 @@ def test_tool_catalog_keeps_0_14_names_and_matches_current_snapshot():
                 for field in _ANNOTATION_FIELDS
             },
         }
-        for tool in tools
+        for tool in tools[:len(_TOOL_NAMES_0_14)]
     ]
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
-    assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14
+    assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14 + ("query_scalars", "batch_edit")
     assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256
 
 

@@ -30,7 +30,7 @@ from mcp.types import (
     Tool,
 )
 
-from . import __version__, jobs
+from . import __version__, jobs, source_batch
 from .mcp_resources import (
     build_model_prompt,
     list_all_resources,
@@ -281,6 +281,8 @@ register_tool_handlers(
 # Lifecycle calls bypass the queue. Keep sentinels for schema/handler parity checks.
 _TOOL_HANDLERS["create_workspace"] = lambda arguments: []
 _TOOL_HANDLERS["revoke_workspace"] = lambda arguments: []
+for _name in source_batch.NAMES:
+    _TOOL_HANDLERS[_name] = source_batch.handler(_name, lambda: _workspace_store.require(_active_workspace_id()))
 
 
 def _validate_success_result(name: str, result: CallToolResult) -> None:
@@ -323,6 +325,7 @@ def _resolve_workspace(
 
 
 _BACKGROUND = {
+    *source_batch.NAMES,
     "get_model_xml", "save_model", "render_diagram", "save_as_template",
     "simulate", "compare_scenarios", "sensitivity_analysis", "calibrate",
     "inspect_model", "validate_model", "build_model", "add_variables",
@@ -352,7 +355,7 @@ async def _run_tool(
     key = args.get("model_id") or (state.current_model_id if state else None)
     model = state.models.get(key) if state else None
     document = model.document if model else None
-    if "expected_revision" in args and (not document or document.revision != args["expected_revision"]):
+    if name != "batch_edit" and "expected_revision" in args and (not document or document.revision != args["expected_revision"]):
         raise ValueError("Stale or missing document revision; inspect the current model")
     if document and name in {"delete_variable", "delete_module", "save_as_template"}:
         raise ValueError(f"{name} is not supported on a source-backed document")
@@ -361,7 +364,7 @@ async def _run_tool(
     if args.get("dry_run") and not document:
         raise ValueError("dry_run requires a source-backed document")
     editing = document and name in _MUTATING_TOOLS and name not in {
-        "read_model", "load_template", "build_model", "create_model",
+        "read_model", "load_template", "build_model", "create_model", "batch_edit",
     }
     if editing and name not in EDIT_TOOLS:
         raise ValueError(f"{name} is not supported on a source-backed document")
@@ -416,7 +419,13 @@ async def _run_tool(
                 logging.getLogger(__name__).info(
                     "%s published: %s", name, [item["action"] for item in pending.describe()]
                 )
-        if editing:
+        # Only a newly staged receipt can publish a batch. No await between
+        # final source check and workspace acceptance under the workspace lock.
+        if name == "query_scalars" or (
+            name == "batch_edit" and len(draft.receipts) == len(state.receipts)
+        ):
+            return result
+        if editing or name == "batch_edit":
             document.check_source()
         if draft and not args.get("dry_run"):
             state.accept(draft)

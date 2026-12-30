@@ -80,7 +80,8 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             tools = await client.list_tools()
             tool_names = {tool.name for tool in tools.tools}
             tool_catalog = {tool.name: tool for tool in tools.tools}
-            assert len(tool_names) == 44
+            assert len(tool_names) == 46
+            assert {"batch_edit","query_scalars"} <= tool_names
             assert {
                 "build_model",
                 "validate_model",
@@ -258,6 +259,7 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             assert uri in " ".join(block.text for block in preview.content)
             full = (await client.read_resource(uri)).contents[0].text
             assert full[:10000] == preview.structured_content["xml"][:10000]
+
             assert ET.fromstring(full) is not None
             other = await client.call_tool("get_model_xml", {"auto_layout": False, **workspace})
             assert "resource_uri" not in other.structured_content
@@ -278,6 +280,23 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
                 ],
             })
             assert not compatible.is_error, compatible.content
+
+            native = output_path.with_name("scalar.stmx")
+            native.write_text('<xmile xmlns="http://docs.oasis-open.org/xmile/ns/XMILE/v1.0">'
+                              '<model><variables><aux name="cost"><eqn>1</eqn></aux>'
+                              '</variables></model></xmile>')
+            target = {"model_id": "scalar", **workspace}
+            opened = await client.call_tool("read_model", dict(target, filepath=str(native), compat_mode="strict"))
+            assert not opened.is_error, opened.content
+            page = await client.call_tool("query_scalars", target)
+            assert not page.is_error, page.content
+            req = dict(target, request_id="first", expected_revision=page.structured_content["revision"],
+                       edits=[{"name":"cost","before":"1","after":"2"}])
+            preview = await client.call_tool("batch_edit", req)
+            assert not preview.is_error, preview.content
+            done = await client.call_tool("batch_edit", dict(req, action="apply",
+                preview_digest=preview.structured_content["preview_digest"]))
+            assert done.structured_content["status"] == "committed"
 
             multi = output_path.with_name("multi.stmx")
             multi.write_text(

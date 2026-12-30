@@ -69,13 +69,16 @@ class _WorkspaceState:
     expires_at: float | None = None
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     closed: threading.Event = field(default_factory=threading.Event)
+    receipts: dict[str, dict] = field(default_factory=dict)
 
     def fork(self) -> _WorkspaceState:
         # Batch changes replace a registry entry; readers copy just their target.
-        return _WorkspaceState(self.models.copy(), self.current_model_id, self.expires_at)
+        return _WorkspaceState(self.models.copy(), self.current_model_id, self.expires_at,
+                               receipts=self.receipts.copy())
 
     def accept(self, result: _WorkspaceState) -> None:
         self.models = result.models
+        self.receipts = result.receipts
         self.current_model_id = result.current_model_id
 
 

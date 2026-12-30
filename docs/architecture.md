@@ -132,7 +132,7 @@ workspace's current-model pointer.
 
 ## Structured Result Contracts
 
-All 44 tools retain human-readable `content` and declare a JSON Schema 2020-12
+All 46 tools retain human-readable `content` and declare a JSON Schema 2020-12
 `outputSchema` for successful `structuredContent`. Contracts require stable
 top-level fields and types, including analysis backend and warning details,
 validation issues and calibration convergence. Nested records remain open to

@@ -327,7 +327,7 @@ def check_tool_arguments(name: str, args: dict[str, Any], validator: Any) -> Non
         message = "supply exactly one of xscale or xpts"
     elif error.validator == "pattern" and error.path[-1] in {"start", "stop", "dt"}:
         message = "must be a finite number or numeric string"
-    if name in {"build_model", "add_variables"} and len(error.path) >= 2:
+    if name in {"build_model", "add_variables", "batch_edit"} and len(error.path) >= 2:
         stage, index, *_ = error.path
         if isinstance(index, int):
             item = args[stage][index]
