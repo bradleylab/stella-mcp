@@ -194,6 +194,10 @@ preservation. This includes interchange formats, simple MCP-generated files,
 viewless constraint conversions and permissive settings repair. Do not retry
 a failed strict edit in permissive mode to bypass a refusal.
 
+Stella can reposition objects, remove unused unit definitions and rewrite metadata
+on Save As. External edits can invalidate [Stella’s AI Usage Report](https://ssl.iseesystems.com/resources/help/v4/Content/08-Reference/04-Dialog%20boxes/AIUsageReport.htm).
+Keep an unmodified original if reliable attribution matters.
+
 Migration from 0.15: native input with a DTD, non-UTF-8 encoding, incomplete
 declarations or ambiguous identifiers can now fail even in permissive mode.
 Repair or convert a separate copy in Stella before retrying.

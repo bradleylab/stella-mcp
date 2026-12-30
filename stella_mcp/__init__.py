@@ -1,3 +1,3 @@
 """Stella MCP Server - Create and manipulate Stella system dynamics models."""
 
-__version__ = "0.16.0rc1"
+__version__ = "0.16.0"

@@ -7,11 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.16.0rc1] - 2026-12-28
+## [0.16.0] - 2026-12-30
 
-Private evaluation candidate. Preserve native Stella XML for scoped scalar edits
-and passive accumulator additions. Add revision checks and dry-run previews.
-Independent native acceptance is pending.
+### Editing existing Stella documents
+
+- Patch supported UTF-8 `.stmx` files without rebuilding their diagrams. No-op saves copy the original bytes. Module connections and array equations are preserved, not directly editable or fully validated.
+- Update simple parent-level auxiliary equations or add a passive accumulator to a suitable stock-flow view. Preview changes with `dry_run` and guard against stale edits with `expected_revision`.
+- Open in strict mode and check that `document` is non-null. Save to a fresh path with `auto_layout: false`. Keep the original and verify the copy in Stella. Some ambiguous or incomplete files previously accepted in permissive mode now require repair.
+
+### Validation and limits
+
+The release candidate passed 12/12 offline checks and 8/8 observable Stella Professional 4.4.1 tasks on four test models. Across 13 distinct files in the comparative evaluation, all 11,860 selected native values matched exactly after saving and reopening.
+
+- The Sales example preserved native customer and acquisition trajectories and all 80 documentation entries. The untouched source already differed from PySimlin 0.8.5. Check nonnegative flow constraints when comparing engines.
+- Stella Save As can reposition objects, drop unused unit definitions and rewrite metadata, even on untouched originals. This is not a guarantee of lossless native saves.
+- External edits can invalidate Stella’s AI usage reporting. The Sales structural edit retained the AI log but lost trusted status on native save. Do not rely on an externally edited file for classroom attribution. See [isee systems’ AI Usage Report](https://ssl.iseesystems.com/resources/help/v4/Content/08-Reference/04-Dialog%20boxes/AIUsageReport.htm).
 
 ## [0.15.0] - 2026-12-27
 
@@ -528,7 +538,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...HEAD
+[0.16.0]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...v0.14.2
 [0.14.1]: https://github.com/bradleylab/stella-mcp/compare/v0.14.0...v0.14.1

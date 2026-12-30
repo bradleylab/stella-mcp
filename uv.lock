@@ -3022,7 +3022,7 @@ wheels = [
 
 [[package]]
 name = "stella-mcp"
-version = "0.16.0rc1"
+version = "0.16.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
