@@ -108,7 +108,9 @@ async def _exercise(
         names = [tool.name for tool in tools.tools]
         assert len(names) == 46
         assert {"batch_edit", "query_scalars"} <= set(names)
-        assert names[-2:] == ["create_workspace", "revoke_workspace"]
+        assert names[-4:] == [
+            "create_workspace", "revoke_workspace", "query_scalars", "batch_edit",
+        ]
         assert "code" not in names
         catalog = {tool.name: tool for tool in tools.tools}
         required = set(catalog["build_model"].input_schema.get("required", []))

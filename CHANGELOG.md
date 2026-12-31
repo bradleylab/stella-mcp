@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-30
+
 ### Editing existing Stella documents
 
 - `query_scalars` pages selected parent auxiliaries from strict source documents.
@@ -551,7 +553,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...v0.14.2
