@@ -1,6 +1,9 @@
 """Synthetic source transactions at the public dispatch boundary."""
 
 import asyncio
+import hashlib
+import subprocess
+import sys
 
 import pytest
 
@@ -39,6 +42,57 @@ def doc(tmp_path):
 
 def status():
     return call(action="status", request_id="r")
+
+
+def test_external_visibility_and_rollback(doc):
+    path, req = doc
+    out = path.with_name("new.stmx")
+    journal = path.with_name("observations")
+    probe = """
+import hashlib, pathlib, sys
+source, target, journal = map(pathlib.Path, sys.argv[1:])
+def observe(p):
+    return hashlib.sha256(p.read_bytes()).hexdigest() if p.exists() else 'absent'
+with journal.open('a') as log:
+    print(observe(source), observe(target), file=log)
+"""
+    def observe():
+        subprocess.run([sys.executable, "-I", "-c", probe, path, out, journal], check=True)
+
+    # Positive control: the independent reader must detect an exposed prefix.
+    out.write_bytes(b"prefix")
+    observe()
+    out.unlink()
+    bad = req["edits"] + [{"operation": "add_stock", "name": "New"}]
+    error = call(**dict(req, edits=bad), reject=True)["error"]
+    assert error["index"] == 10 and "Only parent scalar" in error["message"]
+    assert call("query_scalars")["revision"] == req["expected_revision"]
+    observe()
+    receipt = call(**apply(req))
+    save = dict(model_id="m", filepath=str(out), auto_layout=False,
+                expected_revision=receipt["revision"])
+
+    async def interrupt(done, *_):
+        if done:
+            observe()
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.call_tool("save_model", save, progress=interrupt))
+    observe()
+    assert status() == receipt
+    result = asyncio.run(server.call_tool("save_model", save))
+    assert "AI usage trust" in result.content[0].text
+    observe()
+    assert journal.read_text().splitlines() == [
+        req["expected_revision"] + " " + value for value in (
+            hashlib.sha256(b"prefix").hexdigest(), "absent", "absent", "absent",
+            receipt["revision"]
+        )
+    ]
+    server._clear_session_store()
+    reopened = call("read_model", filepath=str(out), compat_mode="strict")
+    assert reopened["document"]["revision"] == receipt["revision"]
 
 
 def apply(req):
