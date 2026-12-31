@@ -6,12 +6,14 @@ from typing import Any
 
 from mcp.types import Tool, ToolAnnotations
 
-from . import source_batch
+from . import preflight, source_batch, structure
 from .tools import build, inspect, io, modules, simulation
 from .tools.shared import build_shared_schemas
 
 # Annotation policy remains centralized. Every tool must appear in exactly one set.
 _READ_ONLY_TOOLS = {
+    preflight.NAME,
+    structure.NAME,
     "query_scalars",
     "get_model_xml", "get_template_info", "inspect_model", "list_connectors",
     "list_models", "list_modules", "list_templates", "list_variables",
@@ -233,7 +235,7 @@ def _output_property(tool_name: str, field: str) -> dict[str, Any]:
 def _apply_output_contracts(tools: list[Tool]) -> list[Tool]:
     analysis = _analysis_outputs()
     for tool in tools:
-        if tool.name in source_batch.NAMES:
+        if tool.name in source_batch.NAMES or tool.name in {preflight.NAME, structure.NAME}:
             continue
         if tool.name in analysis:
             properties = analysis[tool.name]
@@ -351,6 +353,8 @@ def build_tool_definitions(*, require_workspace_id: bool = False) -> list[Tool]:
     ]
     tools.extend(_workspace_tools())
     tools.extend(source_batch.tools())
+    tools.append(preflight.tool())
+    tools.append(structure.tool())
     return _apply_tool_annotations(
         _apply_output_contracts(
             _apply_workspace_routing(

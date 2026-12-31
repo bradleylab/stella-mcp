@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0] - 2026-12-31
+
+### Read-only inspection of existing Stella documents
+
+- `preflight_simlin` screens simulation settings and flags structural
+  cautions. It does not run a solver or establish compatibility.
+- `structural_evidence` returns a bounded, partial graph for supported
+  scalar documents. It separates equation dependencies, stock-flow
+  connections, declarations and drawing annotations. Lookup arguments
+  can be direct, unresolved or opaque; no curve response is inferred.
+
+Both tools require the current source revision. The graph excludes modules
+and arrays. Empty or truncated results cannot rule out feedback. Neither
+tool measures loop dominance or changes the existing optional PySD tools.
+
 ## [0.17.0] - 2026-12-30
 
 ### Editing existing Stella documents
@@ -553,7 +568,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.17.0...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/bradleylab/stella-mcp/compare/v0.17.0...v0.19.0
 [0.17.0]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...v0.15.0

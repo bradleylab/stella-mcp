@@ -80,7 +80,7 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             tools = await client.list_tools()
             tool_names = {tool.name for tool in tools.tools}
             tool_catalog = {tool.name: tool for tool in tools.tools}
-            assert len(tool_names) == 46
+            assert len(tool_names) == 48
             assert {"batch_edit","query_scalars"} <= tool_names
             assert {
                 "build_model",
@@ -290,6 +290,15 @@ async def _exercise_stdio_server(output_path: Path, *, mode: str) -> None:
             assert not opened.is_error, opened.content
             page = await client.call_tool("query_scalars", target)
             assert not page.is_error, page.content
+            check = await client.call_tool("preflight_simlin", dict(target, expected_revision=page.structured_content["revision"]))
+            assert not check.is_error, check.content
+            assert check.structured_content["compatibility"] == "not_assessed"
+            assert check.structured_content["engine_invoked"] is False
+            graph = await client.call_tool("structural_evidence", dict(
+                target, expected_revision=page.structured_content["revision"]))
+            assert not graph.is_error, graph.content
+            assert graph.structured_content["nodes"] == [{"id": "cost", "kind": "aux"}]
+            assert graph.structured_content["engine_invoked"] is False
             req = dict(target, request_id="first", expected_revision=page.structured_content["revision"],
                        edits=[{"name":"cost","before":"1","after":"2"}])
             preview = await client.call_tool("batch_edit", req)

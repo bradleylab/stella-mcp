@@ -390,10 +390,84 @@ An unsupported item rejects the entire request.
 
 ### Model Inspection
 
+#### Structural evidence
+
+Call `structural_evidence(model_id, expected_revision)` on a strict source
+snapshot. The SHA-256 revision identifies the exact bytes inspected. This
+partial graph describes structure, **not** observed feedback, loop polarity,
+dominance, stability or simulation results. Names and edges disclose model
+information. No engine runs.
+
+Resolve each node index against the `nodes` array in the same response.
+Adding an unrelated variable can shift every index. After an edit, inspect
+the new revision and request fresh evidence before interpreting a link.
+
+- Node indices refer to the sorted canonical IDs (case folded, spaces and
+  underscores normalized). Edges point from input to dependent. Stock
+  initialization is excluded; inflows and outflows have nominal accounting
+  signs only. Opposing incidence is a conflict.
+- Auxiliary and flow rules match whole expressions: signed decimal literals
+  (optional exponent of at most two digits), x, -x, x+y, x-y, x*y, ABS(x)
+  and DELAY(x,n) for a positive one-to-six digit integer without leading zeros.
+  Names and functions are case insensitive. Use underscore identifiers;
+  whitespace around operators is optional. No grouping parentheses. Binary
+  operands must be distinct. Signs hold other inputs fixed; products are
+  contextual, ABS is nonmonotone over the reals, and DELAY flags syntax
+  only, with unknown sign. Built-ins and unsupported expressions omit the
+  entire target equation (indices in `omitted`); unresolved recognized
+  references refuse the request.
+- Plain connector endpoints annotate existing edges only. Literal
+  `polarity="+"` or `"-"` and `delay_mark="true"` are drawing evidence only.
+  Opposing declarations or disagreement with a known sign flag conflict.
+  Unmatched symbols never create dependencies.
+- Cycles list node indices with implicit closure. Sorted depth-first search
+  starts at each cycle's smallest index. Only the first 32 cycles survive;
+  `cycle_limits` flags count, depth (12 nodes), or work (4,096 edge visits).
+  Missing cycles never establish absence of feedback.
+- Limits: 1 MiB input, one model, scalar declarations only, 128 nodes,
+  256 edges and 256 connectors, 48-character ASCII names, 256-character
+  expressions and 64 KiB compact JSON. Unsupported structures such as
+  arrays and modules are refused.
+
+Lookup and metadata records use the same node indices as the structural graph:
+
+- `lookup_targets` is the subset of `omitted` with a direct auxiliary
+  graphical function. The curve is not evaluated: no incoming
+  equation edges, no sign through the curve and no cycle through that node.
+  Other equations may reference its output. Their signs describe only those
+  local expressions. Other lookup placements are refused.
+- `lookup_inputs` describes argument syntax only. Pair the result's `revision`
+  with each `locator` (canonical auxiliary ID and equation field). A single
+  supported identifier is `direct` with a source index, or `unresolved` if
+  absent. Built-ins and other syntax including composite expressions are
+  `opaque`. Unresolved and opaque records have a null source and a reason.
+  Response and sign remain unknown. These records never create edges or
+  cycles, interpret table values, or resolve connector conflicts.
+- `declared_inputs` records up to 256 separate, unverified
+  `isee:dependencies` claims. Their sign is unknown. `observed` means a
+  matching edge exists, `unconfirmed` means none was found and
+  `not_assessable` means the target was omitted. These claims never create
+  edges or cycles. Malformed or unresolved claims refuse the request.
+  Literal backslash-n line wraps in declarations normalize like spaces.
+  A returned graph may have no edges; omissions are not independence.
+
+#### Static simulation preflight
+
+`preflight_simlin(model_id, expected_revision)` screens a
+strict source-backed snapshot up to 1 MiB. Pass the current document revision.
+It reports explicit Euler settings, exact grid alignment, a 1,000-step policy
+limit, and cautions about indexed models, modules and nonnegative constraints.
+These are project screening rules, not PySimlin requirements. Even an empty
+findings list means `compatibility: not_assessed`. No engine is invoked on
+any platform. Equations, units, solver parity, sensitivity and convergence
+are not validated. Existing PySD tools are separate.
+
 | Tool | Description |
 |------|-------------|
 | `list_models` | List available workspace model IDs and indicate the current model |
 | `inspect_model` | Return a structured model summary for agent inspection |
+| `preflight_simlin` | Screen settings and structural cautions without running a solver |
+| `structural_evidence` | Inspect partial scalar dependencies and omissions at a specified revision |
 | `list_modules` | List modules/groups in the current model |
 | `list_connectors` | List connector IDs, endpoints, angles, and routing metadata |
 | `list_variables` | List all stocks, flows, and auxiliaries |

@@ -90,7 +90,7 @@ def test_tool_catalog_keeps_0_14_names_and_matches_current_snapshot():
     ]
     canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
-    assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14 + ("query_scalars", "batch_edit")
+    assert tuple(tool.name for tool in tools) == _TOOL_NAMES_0_14 + ("query_scalars", "batch_edit", "preflight_simlin", "structural_evidence")
     assert hashlib.sha256(canonical.encode()).hexdigest() == _TOOL_CATALOG_SHA256
 
 
