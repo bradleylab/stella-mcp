@@ -6,11 +6,13 @@ from typing import Any
 
 from mcp.types import Tool, ToolAnnotations
 
+from . import source_batch
 from .tools import build, inspect, io, modules, simulation
 from .tools.shared import build_shared_schemas
 
 # Annotation policy remains centralized. Every tool must appear in exactly one set.
 _READ_ONLY_TOOLS = {
+    "query_scalars",
     "get_model_xml", "get_template_info", "inspect_model", "list_connectors",
     "list_models", "list_modules", "list_templates", "list_variables",
     "validate_model",
@@ -24,6 +26,7 @@ _OUTPUT_TOOLS = {
 }
 _DESTRUCTIVE_TOOLS.update(_OUTPUT_TOOLS)
 _MUTATING_TOOLS = {
+    "batch_edit",
     "add_aux", "add_connector", "add_flow", "add_stock", "add_to_module",
     "add_variables", "auto_place_module_boxes", "build_model", "create_model",
     "create_module", "load_template", "read_model", "remove_from_module",
@@ -230,6 +233,8 @@ def _output_property(tool_name: str, field: str) -> dict[str, Any]:
 def _apply_output_contracts(tools: list[Tool]) -> list[Tool]:
     analysis = _analysis_outputs()
     for tool in tools:
+        if tool.name in source_batch.NAMES:
+            continue
         if tool.name in analysis:
             properties = analysis[tool.name]
             required = list(properties)
@@ -345,6 +350,7 @@ def build_tool_definitions(*, require_workspace_id: bool = False) -> list[Tool]:
         *inspect.build_tools(shared),
     ]
     tools.extend(_workspace_tools())
+    tools.extend(source_batch.tools())
     return _apply_tool_annotations(
         _apply_output_contracts(
             _apply_workspace_routing(

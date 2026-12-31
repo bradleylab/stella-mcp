@@ -237,10 +237,16 @@ def register_handlers(register: RegisterTool, context: HandlerContext) -> None:
                     filepath = output.path
                     with output.open_binary() as stream:
                         stream.write(doc.current)
+            warning = (
+                "External edits may invalidate Stella AI usage trust on native save. "
+                "Do not rely on attribution in edited copies."
+                if doc.changes else ""
+            )
             return success_result(
-                f"{'Preview' if dry else 'Saved'}: {filepath} ({len(doc.changes)} changes)",
+                f"{'Preview' if dry else 'Saved'}: {filepath} ({len(doc.changes)} changes)"
+                + (f"\n{warning}" if warning else ""),
                 {"model_id": model_id, "filepath": str(filepath), "layout": None,
-                 "compatibility_warnings": model.compatibility_warnings,
+                 "compatibility_warnings": [*model.compatibility_warnings, *([warning] if warning else [])],
                  "document": doc.describe(), "dry_run": dry},
             )
         if arguments.get("dry_run"):

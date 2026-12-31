@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-30
+
+### Editing existing Stella documents
+
+- `query_scalars` pages selected parent auxiliaries from strict source documents.
+- `batch_edit` previews up to 50 scalar equation replacements and applies them
+  together in memory or rejects the entire request. Recover a committed receipt
+  in the same workspace. Saving to a fresh filename remains a separate step.
+- Source saves publish a complete file at the requested filename. Temporary
+  files can be read by other processes running as the same user. This does not
+  guarantee crash durability, concurrent isolation or multi-file transactions.
+- Edited source saves warn that native Stella may invalidate AI usage trust.
+  Preserved XML and matching simulation results do not establish attribution
+  or human editability. Structural additions remain outside batch editing.
+
 ## [0.16.0] - 2026-12-30
 
 ### Editing existing Stella documents
@@ -538,7 +553,8 @@ calibration behavior of 0.10.0.
   `tool_handlers.py`, `xmile_io.py`, `equation_parser.py`,
   `templates.py`).
 
-[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...v0.17.0
 [0.16.0]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...v0.16.0
 [0.15.0]: https://github.com/bradleylab/stella-mcp/compare/v0.14.2...v0.15.0
 [0.14.2]: https://github.com/bradleylab/stella-mcp/compare/v0.14.1...v0.14.2

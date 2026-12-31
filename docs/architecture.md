@@ -98,8 +98,12 @@ template exports guard these contracts.
 
 `WorkspaceStore` owns isolated model registries, current-model pointers,
 optional caller-selected expiry, bounded expiry/revocation tombstones, and one
-`asyncio.Lock` per workspace. Handlers receive narrow operations through
-`HandlerContext`; they do not read or mutate registry dictionaries directly.
+`asyncio.Lock` per workspace. Most handlers receive narrow operations through
+`HandlerContext`. Source batches stage the model and its receipt in a workspace
+fork. Only a validated apply with a new receipt replaces live state. This
+in-memory decision is separate from publishing one source file at its requested
+filename. Staging is not private from same-user processes; there is no crash
+durability, external concurrency isolation or multi-file transaction guarantee.
 
 Blocking tool and resource requests share a bounded worker pool. The event
 loop holds the workspace lock through computation, validation and publication.
@@ -132,7 +136,7 @@ workspace's current-model pointer.
 
 ## Structured Result Contracts
 
-All 44 tools retain human-readable `content` and declare a JSON Schema 2020-12
+All 46 tools retain human-readable `content` and declare a JSON Schema 2020-12
 `outputSchema` for successful `structuredContent`. Contracts require stable
 top-level fields and types, including analysis backend and warning details,
 validation issues and calibration convergence. Nested records remain open to

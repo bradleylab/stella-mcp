@@ -40,7 +40,10 @@ def test_changelog_links_skip_unpublished_0_13_tag():
     changelog = (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
 
     assert (
-        "[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...HEAD"
+        "[Unreleased]: https://github.com/bradleylab/stella-mcp/compare/v0.17.0...HEAD"
+    ) in changelog
+    assert (
+        "[0.17.0]: https://github.com/bradleylab/stella-mcp/compare/v0.16.0...v0.17.0"
     ) in changelog
     assert (
         "[0.16.0]: https://github.com/bradleylab/stella-mcp/compare/v0.15.0...v0.16.0"

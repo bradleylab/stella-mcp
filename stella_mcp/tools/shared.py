@@ -327,10 +327,17 @@ def check_tool_arguments(name: str, args: dict[str, Any], validator: Any) -> Non
         message = "supply exactly one of xscale or xpts"
     elif error.validator == "pattern" and error.path[-1] in {"start", "stop", "dt"}:
         message = "must be a finite number or numeric string"
-    if name in {"build_model", "add_variables"} and len(error.path) >= 2:
+    if name in {"build_model", "add_variables", "batch_edit"} and len(error.path) >= 2:
         stage, index, *_ = error.path
         if isinstance(index, int):
             item = args[stage][index]
+            if name == "batch_edit" and isinstance(item, dict) and (
+                item.keys() - {"name", "before", "after"}
+            ):
+                raise BatchItemError(
+                    stage, index, item.get("name") if isinstance(item.get("name"), str) else None,
+                    "Only parent scalar auxiliary replacements (name, before, after) are supported",
+                )
             label = item.get("name", item.get("to_var")) if isinstance(item, dict) else None
             field = path.removeprefix(f"{stage}[{index}]").lstrip(".")
             if field:

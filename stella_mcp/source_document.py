@@ -7,8 +7,9 @@ import hashlib
 import math
 import os
 import re
+import secrets
 import stat
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -40,6 +41,8 @@ class Document:
     baseline: StellaModel
     current: bytes
     changes: tuple[dict, ...] = ()
+    strict: bool = False
+    instance: str = field(default_factory=lambda: secrets.token_hex(16), compare=False, repr=False)
 
     def __deepcopy__(self, memo):
         # The baseline and source are never mutated. Each commit replaces this record.
@@ -112,7 +115,7 @@ def read_document(path: Path, mode: str) -> StellaModel:
     ]
     if len(declarations) != len(set(declarations)):
         raise ValueError("Ambiguous parent declarations; repair duplicate names before editing")
-    model.document = Document(path, identity, data, copy.deepcopy(model), data)
+    model.document = Document(path, identity, data, copy.deepcopy(model), data, strict=mode == "strict")
     return model
 
 
@@ -197,8 +200,8 @@ def plan_edit(model: StellaModel, requested: str | None = None) -> None:
     doc = model.document
     doc.check_source()
     original = doc.baseline
-    for field, value in vars(original).items():
-        if field not in {
+    for attribute, value in vars(original).items():
+        if attribute not in {
             "document",
             "auxs",
             "stocks",
@@ -207,8 +210,8 @@ def plan_edit(model: StellaModel, requested: str | None = None) -> None:
             "_connector_uid",
             "last_export_warnings",
         }:
-            if getattr(model, field) != value:
-                raise ValueError(f"Unexpected change to {field}")
+            if getattr(model, attribute) != value:
+                raise ValueError(f"Unexpected change to {attribute}")
     for group in ("stocks", "flows"):
         if any(getattr(model, group).get(k) != v for k, v in getattr(original, group).items()):
             raise ValueError(f"Cannot change existing {group} in a source document")
