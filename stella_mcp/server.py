@@ -30,7 +30,7 @@ from mcp.types import (
     Tool,
 )
 
-from . import __version__, jobs, source_batch
+from . import __version__, jobs, preflight, source_batch, structure
 from .mcp_resources import (
     build_model_prompt,
     list_all_resources,
@@ -281,6 +281,14 @@ register_tool_handlers(
 # Lifecycle calls bypass the queue. Keep sentinels for schema/handler parity checks.
 _TOOL_HANDLERS["create_workspace"] = lambda arguments: []
 _TOOL_HANDLERS["revoke_workspace"] = lambda arguments: []
+_TOOL_HANDLERS[structure.NAME] = lambda args: structure.analyze(
+    _workspace_store.require(_active_workspace_id()).models[args["model_id"]],
+    args["expected_revision"],
+)
+_TOOL_HANDLERS[preflight.NAME] = lambda args: preflight.preflight(
+    _workspace_store.require(_active_workspace_id()).models[args["model_id"]],
+    args["expected_revision"],
+)
 for _name in source_batch.NAMES:
     _TOOL_HANDLERS[_name] = source_batch.handler(_name, lambda: _workspace_store.require(_active_workspace_id()))
 
@@ -325,6 +333,8 @@ def _resolve_workspace(
 
 
 _BACKGROUND = {
+    preflight.NAME,
+    structure.NAME,
     *source_batch.NAMES,
     "get_model_xml", "save_model", "render_diagram", "save_as_template",
     "simulate", "compare_scenarios", "sensitivity_analysis", "calibrate",
@@ -355,7 +365,9 @@ async def _run_tool(
     key = args.get("model_id") or (state.current_model_id if state else None)
     model = state.models.get(key) if state else None
     document = model.document if model else None
-    if name != "batch_edit" and "expected_revision" in args and (not document or document.revision != args["expected_revision"]):
+    if name in {preflight.NAME, structure.NAME} and not model:
+        raise ValueError("Unknown source model")
+    if name not in {"batch_edit", preflight.NAME, structure.NAME} and "expected_revision" in args and (not document or document.revision != args["expected_revision"]):
         raise ValueError("Stale or missing document revision; inspect the current model")
     if document and name in {"delete_variable", "delete_module", "save_as_template"}:
         raise ValueError(f"{name} is not supported on a source-backed document")
@@ -421,7 +433,7 @@ async def _run_tool(
                 )
         # Only a newly staged receipt can publish a batch. No await between
         # final source check and workspace acceptance under the workspace lock.
-        if name == "query_scalars" or (
+        if name in {"query_scalars", preflight.NAME, structure.NAME} or (
             name == "batch_edit" and len(draft.receipts) == len(state.receipts)
         ):
             return result
